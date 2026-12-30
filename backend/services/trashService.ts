@@ -75,6 +75,7 @@ export function restoreTrashItem(trashId: string) {
       snapshot.entity.position_y,
       snapshot.entity.created_at
     );
+    db.prepare("UPDATE entities SET width=?,height=?,split=? WHERE id=?").run(snapshot.entity.width??null,snapshot.entity.height??null,snapshot.entity.split??null,snapshot.entity.id);
   }
   
   // Restore rows
@@ -116,8 +117,14 @@ export function restoreTrashItem(trashId: string) {
   return snapshot.entity;
 }
 
+// Permanent deletion must also invalidate snapshots that could resurrect the item.
+function invalidateHistory(where:string,params:(string|number)[]){
+  getDB().prepare("DELETE FROM graph_history WHERE workspace IN (SELECT json_extract(item_data,'$.entity.workspace_id') FROM trash WHERE "+where+")").run(...params);
+}
+
 export function permanentDeleteTrashItem(trashId: string) {
   const db = getDB();
+  invalidateHistory("id=?",[trashId]);
   db.prepare(`DELETE FROM trash WHERE id = ?`).run(trashId);
   return { id: trashId };
 }
@@ -125,12 +132,14 @@ export function permanentDeleteTrashItem(trashId: string) {
 export function purgeOldTrash(days: number = 30) {
   const db = getDB();
   const cutoff = Date.now() - (days * 24 * 60 * 60 * 1000);
+  invalidateHistory("deleted_at < ?",[cutoff]);
   const result = db.prepare(`DELETE FROM trash WHERE deleted_at < ?`).run(cutoff);
   return { deleted: result.changes };
 }
 
 export function emptyTrash() {
   const db = getDB();
+  invalidateHistory("1",[]);
   db.prepare(`DELETE FROM trash`).run();
   return { deleted: "all" };
 }

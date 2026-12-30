@@ -12,6 +12,9 @@ export interface Entity {
   color?: string;
   position_x?: number;
   position_y?: number;
+  width?: number | null;
+  height?: number | null;
+  split?: number | null;
 }
 
 export interface EntityRow {
@@ -36,6 +39,7 @@ export interface Relationship {
  * store, persisted via settingsAPI, and restored after navigation/restarts.
  */
 export interface ClipboardEntityNode {
+  width?:number|null; height?:number|null; split?:number|null;
   id: string;
   label: string;
   type: string;
@@ -81,6 +85,8 @@ export interface WorkspaceAPI {
 export interface EntityAPI {
   create(workspaceId: string, name: string, type: string): Promise<Entity>;
   list(workspaceId?: string): Promise<Entity[]>;
+  history(workspace:string,step:number):Promise<boolean>;
+  layout(id:string,width:number|null,height:number|null,split:number):Promise<void>;
   updatePosition(id: string, x: number, y: number): Promise<void>;
   updateColor(id: string, color: string): Promise<void>;
   updateType(id: string, type: string): Promise<void>;
@@ -94,6 +100,7 @@ export interface EntityRowAPI {
   listByWorkspace(workspaceId: string): Promise<EntityRow[]>;
   listByEntityIds(entityIds: string[]): Promise<EntityRow[]>;
   update(id: string, rowKey: string, rowValue: string, isSecret?: boolean): Promise<void>;
+  reorder(id:string,ids:string[]):Promise<void>;
   updateOrder(id: string, orderIndex: number): Promise<void>;
   delete(id: string): Promise<void>;
 }
@@ -106,6 +113,7 @@ export interface RelationshipAPI {
 }
 
 export interface BackupAPI {
+  create():Promise<void>;
   list(): Promise<string[]>;
   restore(filename: string): Promise<void>;
 }
@@ -139,6 +147,7 @@ export interface SettingsAPI {
 // Extend Window object safely
 declare global {
   interface Window {
+    profileAPI: {path(): Promise<string>; move(): Promise<void>};
     workspaceAPI: WorkspaceAPI;
     entityAPI: EntityAPI;
     entityRowAPI: EntityRowAPI;

@@ -17,6 +17,8 @@ contextBridge.exposeInMainWorld("entityAPI", {
   create: (workspaceId: string, name: string, type: string) =>
     ipcRenderer.invoke("entity:create", workspaceId, name, type),
   list: (workspaceId?: string) => ipcRenderer.invoke("entity:list", workspaceId),
+  history:(id:string,step:number)=>ipcRenderer.invoke("entity:history",id,step),
+  layout: (id:string,w:number|null,h:number|null,s:number)=>ipcRenderer.invoke("entity:layout",id,w,h,s),
   updatePosition: (id: string, x: number, y: number) =>
     ipcRenderer.invoke("entity:updatePosition", id, x, y),
   updateColor: (id: string, color: string) =>
@@ -37,6 +39,7 @@ contextBridge.exposeInMainWorld("entityRowAPI", {
   listByEntityIds: (entityIds: string[]) => ipcRenderer.invoke("entityRow:listByEntityIds", entityIds),
   update: (id: string, rowKey: string, rowValue: string, isSecret?: boolean) =>
     ipcRenderer.invoke("entityRow:update", id, rowKey, rowValue, isSecret),
+  reorder: (id:string,ids:string[])=>ipcRenderer.invoke("entityRow:reorder",id,ids),
   updateOrder: (id: string, orderIndex: number) =>
     ipcRenderer.invoke("entityRow:updateOrder", id, orderIndex),
   delete: (id: string) => ipcRenderer.invoke("entityRow:delete", id),
@@ -53,7 +56,12 @@ contextBridge.exposeInMainWorld("relationshipAPI", {
 });
 
 // Backup API
+contextBridge.exposeInMainWorld("profileAPI", {
+  path: () => ipcRenderer.invoke("profile:path"),
+  move: () => ipcRenderer.invoke("profile:move"),
+});
 contextBridge.exposeInMainWorld("backupAPI", {
+  create:()=>ipcRenderer.invoke("backup:create"),
   list: () => ipcRenderer.invoke("backup:list"),
   restore: (filename: string) => ipcRenderer.invoke("backup:restore", filename),
 });

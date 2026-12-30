@@ -15,10 +15,11 @@ const typeIcons: Record<string, any> = {
   custom: Box,
 };
 
+import type {Entity,EntityRow} from "../../shared/types";
 interface SearchResult {
-  entity: any;
+  entity: Entity;
   matchedIn: "name" | "key" | "value" | "type";
-  matchedRow?: any;
+  matchedRow?: EntityRow;
   highlight: string;
 }
 
@@ -47,10 +48,15 @@ export default function SearchView() {
 
     const entities = await window.entityAPI.list();
     const relationships = await window.relationshipAPI.list();
+    const grouped=new Map<string,EntityRow[]>();
+    for(const row of await window.entityRowAPI.listByEntityIds(entities.map(e=>e.id))){
+      if(!grouped.has(row.entity_id))grouped.set(row.entity_id,[]);
+      grouped.get(row.entity_id)!.push(row);
+    }
     const q = query.toLowerCase();
     const searchResults: SearchResult[] = [];
 
-    for (const entity of entities as any[]) {
+    for (const entity of entities) {
       let matched = false;
 
       // Check name
@@ -75,8 +81,8 @@ export default function SearchView() {
 
       // Check rows (keys and values)
       if (!matched) {
-        const rows = await window.entityRowAPI.list(entity.id);
-        for (const row of rows as any[]) {
+        const rows = grouped.get(entity.id)??[];
+        for (const row of rows) {
           if (row.row_key.toLowerCase().includes(q)) {
             searchResults.push({
               entity,
@@ -87,7 +93,7 @@ export default function SearchView() {
             matched = true;
             break;
           }
-          if (row.row_value.toLowerCase().includes(q)) {
+          if (!row.is_secret && (row.row_value || "").toLowerCase().includes(q)) {
             searchResults.push({
               entity,
               matchedIn: "value",
@@ -109,8 +115,8 @@ export default function SearchView() {
     if (filters.hasSecrets) {
       const withSecrets: SearchResult[] = [];
       for (const r of filtered) {
-        const rows = await window.entityRowAPI.list(r.entity.id);
-        if ((rows as any[]).some((row) => row.is_secret === 1)) {
+        const rows = grouped.get(r.entity.id)??[];
+        if ((rows).some((row) => row.is_secret === 1)) {
           withSecrets.push(r);
         }
       }
@@ -252,7 +258,7 @@ export default function SearchView() {
                             )}
                           </span>
                         )}
-                        {result.matchedIn === "value" && result.matchedRow && (
+                        {result.matchedIn === "value" && result.matchedRow && !result.matchedRow.is_secret && (
                           <span>
                             Key: {result.matchedRow.row_key} → {highlightMatch(result.matchedRow.row_value, query)}
                           </span>

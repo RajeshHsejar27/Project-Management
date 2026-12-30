@@ -21,7 +21,7 @@ export interface CurrentSelectedNode {
     label?: string;
     type?: string;
     color?: string;
-    rows?: any[];
+    rows?: any[]; width?:number|null; height?:number|null; split?:number|null;
   };
 }
 
@@ -53,6 +53,7 @@ export function buildClipboardSnapshot(
       }));
       return {
         id: n.id,
+        width:n.data?.width,height:n.data?.height,split:n.data?.split,
         label: n.data?.label ?? "",
         type: n.data?.type ?? "custom",
         color: n.data?.color,
@@ -120,6 +121,7 @@ export async function pasteClipboardToWorkspace(options: PasteOptions): Promise<
     const newX = node.position_x + offset.x;
     const newY = node.position_y + offset.y;
     await window.entityAPI.updatePosition(newId, newX, newY);
+    await window.entityAPI.layout(newId,node.width??null,node.height??null,node.split??40);
     await window.entityAPI.updateColor(newId, node.color || "#7c3aed");
 
     const rows: EntityRow[] = [];
@@ -136,6 +138,7 @@ export async function pasteClipboardToWorkspace(options: PasteOptions): Promise<
 
     const entityObj: Entity = {
       id: newId,
+      width:node.width,height:node.height,split:node.split,
       name: node.label,
       type: node.type,
       color: node.color || "#7c3aed",

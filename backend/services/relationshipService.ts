@@ -8,7 +8,7 @@ export function createRelationship(
 ) {
   const db = getDB();
   const existing = db.prepare(`
-    SELECT id FROM relationships WHERE source_id = ? AND target_id = ?
+    SELECT * FROM relationships WHERE source_id = ? AND target_id = ?
   `).get(sourceId, targetId);
 
   if (existing) {

@@ -19,6 +19,8 @@ const accentColors = [
 ];
 
 export default function SettingsView() {
+  const [folder,setFolder] = useState("");
+  useEffect(()=>{void window.profileAPI.path().then(setFolder)},[]);
   const theme = useAppStore((s) => s.theme);
   const setTheme = useAppStore((s) => s.setTheme);
   const zSettings = useAppStore((s) => s.settings);
@@ -52,7 +54,7 @@ export default function SettingsView() {
     { id: "graph", label: "Graph Editor", icon: Grid3x3 },
     { id: "cards", label: "Cards & Rows", icon: Type },
     { id: "data", label: "Data & Storage", icon: Database },
-    { id: "backup", label: "Backup", icon: Save },
+    { id: "backup", label: "Storage & backup", icon: Save },
     { id: "shortcuts", label: "Shortcuts", icon: Keyboard },
     { id: "advanced", label: "Advanced", icon: AlertTriangle },
   ];
@@ -227,10 +229,10 @@ export default function SettingsView() {
                   info="Controls how key-value rows behave inside each card."
                 >
                   <div className="flex items-center gap-4">
-                    <label className="text-sm text-slate-600 dark:text-slate-400">Max Rows per Card</label>
+                    <label className="text-sm text-slate-600 dark:text-slate-400">Auto-fit row limit</label>
                     <input
                       type="number"
-                      value={settings["max_rows"] || "20"}
+                      min={1} value={settings["max_rows"] || "20"}
                       onChange={(e) => updateSetting("max_rows", e.target.value)}
                       className="w-20 px-2 py-1 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded text-slate-900 dark:text-slate-100 outline-none focus:border-violet-500"
                     />
@@ -297,6 +299,11 @@ export default function SettingsView() {
 
             {activeTab === "backup" && (
               <div className="max-w-2xl space-y-6">
+                <Section title="App data folder" info="PMG uses this folder for all workspaces, settings, backups and browser storage.">
+                  <p className="break-all text-sm font-mono mb-2">{folder}</p>
+                  <p className="text-sm mb-3">Choose an empty private folder. PMG will restart, copy and verify your data, then use the new location. The old copy stays in place. Keep the drive connected. Masked values are stored in plain text in the database and backups.</p>
+                  <button className="pm-accent-bg rounded px-3 py-2 text-sm text-white" onClick={()=>window.profileAPI.move().catch(error=>alert(error.message))}>Change folder and restart</button>
+                </Section>
                 <Section
                   title="Backups"
                   info="Backups are complete copies of your entire database. Restoring replaces your current data with the backup."
@@ -306,7 +313,7 @@ export default function SettingsView() {
                       <Info size={16} className="text-blue-600 dark:text-blue-400 mt-0.5 flex-shrink-0" />
                       <div className="text-sm text-blue-700 dark:text-blue-300">
                         <p className="font-medium mb-1">What gets backed up?</p>
-                        <p>Everything — all workspaces, entities (cards), key-value rows, relationships, and app settings. A backup is a complete snapshot of your entire database at that moment.</p>
+                        <p>Everything — all workspaces, entities (cards), key-value rows, relationships, and app settings. PMG keeps the latest 24 hourly backups while running. Manual backups are kept until you remove them.</p>
                       </div>
                     </div>
                   </div>
@@ -316,7 +323,7 @@ export default function SettingsView() {
                       <RotateCcw size={16} className="text-amber-600 dark:text-amber-400 mt-0.5 flex-shrink-0" />
                       <div className="text-sm text-amber-700 dark:text-amber-300">
                         <p className="font-medium mb-1">How does restore work?</p>
-                        <p>Restoring replaces your current database with the backup file. Any changes made since the backup will be lost. The app will restart automatically after restore to load the recovered data.</p>
+                        <p>Restoring replaces your current database with the backup file. Any changes made since the backup will be lost. The app will reload automatically after restore to load the recovered data.</p>
                       </div>
                     </div>
                   </div>
@@ -494,14 +501,15 @@ function BackupManager() {
   }
 
   async function handleRestore(filename: string) {
-    if (!window.confirm(`Restore from backup: ${filename}?\n\nThis will replace your current data with the backup. The app will restart.`)) return;
-    await window.backupAPI.restore(filename);
-    alert("Backup restored. The app will restart.");
+    if (!window.confirm(`Restore from backup: ${filename}?\n\nThis will replace your current data with the backup. The app will reload.`)) return;
+    try {await window.backupAPI.restore(filename);} catch(error){alert(String(error)); return;}
+    alert("Backup restored. The app will reload.");
     window.location.reload();
   }
 
   return (
     <div className="space-y-2">
+      <button className="text-violet-500 text-sm" onClick={()=>window.backupAPI.create().then(loadBackups).catch(e=>alert(e.message))}>Back up now</button>
       {backups.length === 0 && (
         <p className="text-sm text-slate-400">No backups available yet. Backups are created automatically.</p>
       )}

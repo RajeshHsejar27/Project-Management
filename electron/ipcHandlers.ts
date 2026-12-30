@@ -24,6 +24,7 @@ import {
 } from "../backend/services/backupRestoreService";
 
 import {
+  reorderRows,
   createEntityRow,
   getEntityRowsByEntityId,
   getEntityRowsByWorkspace,
@@ -60,7 +61,9 @@ import path from "path";
 import fs from "fs";
 import * as XLSX from "xlsx";
 
+import {history} from "../backend/services/historyService";
 export function registerIPC() {
+  ipcMain.handle("entity:history",(_,id,step)=>history(getDB(),id,step));
   // =========================
   // WORKSPACE HANDLERS
   // =========================
@@ -85,6 +88,10 @@ export function registerIPC() {
   // =========================
   // ENTITY HANDLERS
   // =========================
+  ipcMain.handle("entityRow:reorder",(_,id,ids)=>reorderRows(id,ids));
+  ipcMain.handle("entity:layout",(_,id,width,height,split)=>{
+    getDB().prepare("UPDATE entities SET width=?,height=?,split=? WHERE id=?").run(width,height,split,id);
+  });
   ipcMain.handle("entity:create", (_, workspaceId: string, name: string, type: string) =>
     createEntity(workspaceId, name, type)
   );
@@ -98,7 +105,7 @@ export function registerIPC() {
   ipcMain.handle("entity:updateType", (_, id: string, type: string) =>
     updateEntityType(id, type)
   );
-  ipcMain.handle("entity:delete", (_, id: string) => deleteEntity(id));
+  ipcMain.handle("entity:delete", (_, id: string) => getDB().transaction(()=>deleteEntity(id))());
   ipcMain.handle("entity:rename", (_, id: string, name: string) => {
     console.log("IPC rename:", id, name);
     renameEntity(id, name);
@@ -148,6 +155,7 @@ export function registerIPC() {
   // =========================
   // BACKUP HANDLERS
   // =========================
+  ipcMain.handle("backup:create",()=>require("../backend/services/workspaceService").backupDatabase());
   ipcMain.handle("backup:list", () => listBackups());
   ipcMain.handle("backup:restore", (_, filename: string) =>
     restoreBackup(filename)
@@ -207,6 +215,11 @@ export function registerIPC() {
       wsGroups[entity.workspace_id].entities.push(entity);
     }
 
+    const includeSecrets = (await dialog.showMessageBox({
+      type:"question",message:"Include masked values in the spreadsheet?",
+      detail:"Included values will be readable as plain text. Omitting them leaves their cells empty.",
+      buttons:["Omit masked values","Include values"],defaultId:0,cancelId:0
+    })).response===1;
     const wb = XLSX.utils.book_new();
     const usedSheetNames = new Set<string>();
     let totalCards = 0;
@@ -254,7 +267,7 @@ export function registerIPC() {
             totalRows++;
             sheetData.push([
               row.row_key || "",
-              row.row_value || "",
+              row.is_secret && !includeSecrets ? "" : row.row_value || "",
               row.is_secret ? "Yes" : "No",
             ]);
           }
@@ -501,7 +514,7 @@ export function registerIPC() {
   // TRASH HANDLERS
   // =========================
   ipcMain.handle("trash:list", () => listTrash());
-  ipcMain.handle("trash:restore", (_, id: string) => restoreTrashItem(id));
+  ipcMain.handle("trash:restore", (_, id: string) => getDB().transaction(()=>restoreTrashItem(id))());
   ipcMain.handle("trash:delete", (_, id: string) => permanentDeleteTrashItem(id));
   ipcMain.handle("trash:empty", () => emptyTrash());
   ipcMain.handle("trash:purge", (_, days: number) => purgeOldTrash(days));

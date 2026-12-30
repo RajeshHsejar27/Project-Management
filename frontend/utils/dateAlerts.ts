@@ -20,7 +20,11 @@ export function isDateKey(key: string): boolean {
 }
 
 export function parseDateValue(value: string): Date | null {
-  const trimmed = value.trim();
+  const trimmed = (value || "").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const date = new Date(trimmed + "T00:00:00");
+    return isNaN(+date) ? null : date;
+  }
   if (!trimmed) return null;
 
   let date = new Date(trimmed);
@@ -28,13 +32,17 @@ export function parseDateValue(value: string): Date | null {
 
   const dmy = trimmed.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
   if (dmy) {
-    date = new Date(`${dmy[3]}-${dmy[2].padStart(2, "0")}-${dmy[1].padStart(2, "0")}`);
+    date = new Date(
+      `${dmy[3]}-${dmy[2].padStart(2, "0")}-${dmy[1].padStart(2, "0")}`,
+    );
     if (!isNaN(date.getTime())) return date;
   }
 
   const mdy = trimmed.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
   if (mdy) {
-    date = new Date(`${mdy[3]}-${mdy[1].padStart(2, "0")}-${mdy[2].padStart(2, "0")}`);
+    date = new Date(
+      `${mdy[3]}-${mdy[1].padStart(2, "0")}-${mdy[2].padStart(2, "0")}`,
+    );
     if (!isNaN(date.getTime())) return date;
   }
 
@@ -53,40 +61,45 @@ export interface DateAlert {
   status: "expired" | "urgent" | "warning" | "future";
 }
 
-export async function scanDateAlerts(): Promise<DateAlert[]> {
-  const entities = await window.entityAPI.list();
+import type { Entity, EntityRow } from "../../shared/types";
+export function scanDateAlerts(
+  entities: Entity[],
+  rows: EntityRow[],
+): DateAlert[] {
+  const byId = new Map(entities.map((e) => [e.id, e]));
   const alerts: DateAlert[] = [];
   const now = new Date();
   now.setHours(0, 0, 0, 0);
 
-  for (const entity of entities as any[]) {
-    const rows = await window.entityRowAPI.list(entity.id);
-    for (const row of rows as any[]) {
-      if (isDateKey(row.row_key)) {
-        const date = parseDateValue(row.row_value);
-        if (date) {
-          const dateOnly = new Date(date);
-          dateOnly.setHours(0, 0, 0, 0);
-          const msPerDay = 1000 * 60 * 60 * 24;
-          const daysUntil = Math.ceil((dateOnly.getTime() - now.getTime()) / msPerDay);
+  for (const row of rows) {
+    const entity = byId.get(row.entity_id);
+    if (!entity) continue;
+    if (!row.is_secret && isDateKey(row.row_key)) {
+      const date = parseDateValue(row.row_value);
+      if (date) {
+        const dateOnly = new Date(date);
+        dateOnly.setHours(0, 0, 0, 0);
+        const msPerDay = 1000 * 60 * 60 * 24;
+        const daysUntil = Math.round(
+          (dateOnly.getTime() - now.getTime()) / msPerDay,
+        );
 
-          let status: DateAlert["status"] = "future";
-          if (daysUntil < 0) status = "expired";
-          else if (daysUntil <= 7) status = "urgent";
-          else if (daysUntil <= 30) status = "warning";
+        let status: DateAlert["status"] = "future";
+        if (daysUntil < 0) status = "expired";
+        else if (daysUntil <= 7) status = "urgent";
+        else if (daysUntil <= 30) status = "warning";
 
-          alerts.push({
-            entityId: entity.id,
-            entityName: entity.name,
-            entityType: entity.type,
-            entityColor: entity.color || "#64748b",
-            key: row.row_key,
-            value: row.row_value,
-            date,
-            daysUntil,
-            status,
-          });
-        }
+        alerts.push({
+          entityId: entity.id,
+          entityName: entity.name,
+          entityType: entity.type,
+          entityColor: entity.color || "#64748b",
+          key: row.row_key,
+          value: row.row_value,
+          date,
+          daysUntil,
+          status,
+        });
       }
     }
   }

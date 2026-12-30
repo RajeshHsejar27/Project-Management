@@ -50,7 +50,7 @@ export default function GraphEditorView() {
       <div className="flex-1 flex flex-col h-full overflow-hidden">
         <WorkspaceTabs />
         <div className="flex-1 relative">
-          <GraphEditor />
+          <GraphEditor key={activeWorkspaceId} />
         </div>
       </div>
     </div>

@@ -48,6 +48,7 @@ export function deleteWorkspace(id: string) {
     // 4. Delete all entities in this workspace
     db.prepare(`DELETE FROM entities WHERE workspace_id = ?`).run(id);
 
+    db.prepare("DELETE FROM graph_history WHERE workspace=?").run(id);
     // 5. Delete the workspace itself
     db.prepare(`DELETE FROM workspaces WHERE id = ?`).run(id);
   });
@@ -81,7 +82,7 @@ function validateRelationships() {
 // Autosave
 export function autosaveWorkspace() {
   try {
-    const workspacePath = path.join(process.cwd(), "workspace.json");
+    const workspacePath = path.join(app.getPath("userData"), "workspace.json");
     const data = { timestamp: Date.now() };
     fs.writeFileSync(workspacePath, JSON.stringify(data, null, 2));
   } catch (err) {
@@ -90,22 +91,26 @@ export function autosaveWorkspace() {
 }
 
 export function recoverWorkspace() {
-  const workspacePath = path.join(process.cwd(), "workspace.json");
+  const workspacePath = path.join(app.getPath("userData"), "workspace.json");
   if (!fs.existsSync(workspacePath)) return null;
   return JSON.parse(fs.readFileSync(workspacePath, "utf-8"));
 }
 
 // Backup
-export function backupDatabase() {
+export function backupDatabase(automatic=false) {
   try {
     const userData = app.getPath("userData");
-    const dbPath = path.join(userData, "database.sqlite");
+
     const backupDir = path.join(userData, "backups");
     if (!fs.existsSync(backupDir)) fs.mkdirSync(backupDir);
-    const backupPath = path.join(backupDir, `backup-${Date.now()}.db`);
-    fs.copyFileSync(dbPath, backupPath);
+    const backupPath = path.join(backupDir, `${automatic?"hourly":"backup"}-${Date.now()}.db`);
+    getDB().prepare("VACUUM INTO ?").run(backupPath);
+    if(automatic){
+      const older=fs.readdirSync(backupDir).filter(f=>/^hourly-\d+\.db$/.test(f)).sort().reverse().slice(24);
+      for(const f of older)fs.unlinkSync(path.join(backupDir,f));
+    }
     console.log("Backup created:", backupPath);
   } catch (err) {
-    console.error("Backup failed:", err);
+    console.error("Backup failed:", err); throw err;
   }
 }

@@ -10,6 +10,7 @@ export function createEntityRow(
 ) {
   const db = getDB();
   const id = randomUUID();
+  orderIndex = db.prepare("SELECT COALESCE(MAX(order_index),-1)+1 FROM entity_rows WHERE entity_id=?").pluck().get(entityId) as number;
 
   db.prepare(`
     INSERT INTO entity_rows
@@ -62,6 +63,16 @@ export function updateEntityRow(
       UPDATE entity_rows SET row_key = ?, row_value = ? WHERE id = ?
     `).run(rowKey, rowValue, id);
   }
+}
+
+export function reorderRows(entityId:string, ids:string[]) {
+  const db=getDB();
+  db.transaction(()=>{
+    if (new Set(ids).size!==ids.length || db.prepare("SELECT count(*) FROM entity_rows WHERE entity_id=?").pluck().get(entityId)!==ids.length)
+      throw Error("Row list changed. Reload the workspace.");
+    const update=db.prepare("UPDATE entity_rows SET order_index=? WHERE id=? AND entity_id=?");
+    ids.forEach((id,i)=>{if (!update.run(i,id,entityId).changes) throw Error("Row belongs to another card");});
+  })();
 }
 
 export function updateEntityRowOrder(id: string, orderIndex: number) {

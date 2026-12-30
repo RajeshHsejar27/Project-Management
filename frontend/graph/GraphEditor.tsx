@@ -1,8 +1,16 @@
-import React, { useEffect, useCallback, useMemo, useState, useRef } from "react";
+import React, {
+  useEffect,
+  useCallback,
+  useMemo,
+  useState,
+  useRef,
+} from "react";
 import ReactFlow, {
   Background,
   Controls,
   Node,
+  NodeChange,
+  EdgeChange,
   Edge,
   OnConnect,
   applyNodeChanges,
@@ -16,7 +24,7 @@ import { X } from "lucide-react";
 import "reactflow/dist/style.css";
 import EntityNode from "./nodes/EntityNode";
 import ContextMenu from "./components/ContextMenu";
-import { Entity } from "../../shared/types";
+import { Entity, EntityRow } from "../../shared/types";
 import { useAppStore } from "../store/useAppStore";
 import {
   buildClipboardSnapshot,
@@ -24,7 +32,13 @@ import {
 } from "../utils/cloneEntities";
 
 /* ─── EdgeUpdater: lives inside ReactFlow to use useReactFlow hook ─── */
-function EdgeUpdater({ edgeType, animated }: { edgeType: string; animated: boolean }) {
+function EdgeUpdater({
+  edgeType,
+  animated,
+}: {
+  edgeType: string;
+  animated: boolean;
+}) {
   const { setEdges, getEdges } = useReactFlow();
   const didRun = useRef(false);
 
@@ -46,19 +60,7 @@ function EdgeUpdater({ edgeType, animated }: { edgeType: string; animated: boole
   return null;
 }
 const SNAP_GRID_DEFAULT = 20;
-const snap = (n: number, grid: number) => Math.round(n / grid) * grid;
-
-const debounceMap = new Map<string, ReturnType<typeof setTimeout>>();
-function debouncedPositionUpdate(id: string, x: number, y: number) {
-  const key = `pos-${id}`;
-  const existing = debounceMap.get(key);
-  if (existing) clearTimeout(existing);
-  const timer = setTimeout(() => {
-    window.entityAPI.updatePosition(id, x, y).catch(console.error);
-    debounceMap.delete(key);
-  }, 300);
-  debounceMap.set(key, timer);
-}
+import { useWorkspaceHistory } from "./useWorkspaceHistory";
 
 const edgeTypeMap: Record<string, string> = {
   smooth: "default",
@@ -75,109 +77,139 @@ export default function GraphEditor() {
 
   // Resolve all settings with defaults
   const snapToGrid = settings["snap_to_grid"] === "true";
-  const gridSize = parseInt(settings["grid_size"] || `${SNAP_GRID_DEFAULT}`, 10) || SNAP_GRID_DEFAULT;
+  const gridSize =
+    parseInt(settings["grid_size"] || `${SNAP_GRID_DEFAULT}`, 10) ||
+    SNAP_GRID_DEFAULT;
   const connectionStyle = settings["connection_style"] || "smooth";
   const edgeType = edgeTypeMap[connectionStyle] || "default";
   const showMinimap = settings["show_minimap"] !== "false";
   const smoothAnimations = settings["smooth_animations"] !== "false";
 
-  const isRestoringRef = useRef(false);
+  const { checkpoint, revision } = useWorkspaceHistory(activeWorkspaceId);
   const [nodes, setNodes] = useState<Node[]>([]);
   const [edges, setEdges] = useState<Edge[]>([]);
   const [contextMenu, setContextMenu] = useState<any>(null);
   const [selectedNodes, setSelectedNodes] = useState<Node[]>([]);
   const [selectedEdges, setSelectedEdges] = useState<Edge[]>([]);
-  const [edgeLabelEdit, setEdgeLabelEdit] = useState<{ id: string; label: string } | null>(null);
-  const [showAddMenu, setShowAddMenu] = useState<{ x: number; y: number } | null>(null);
-  const [showPasteMenu, setShowPasteMenu] = useState<{ x: number; y: number } | null>(null);
+  const [edgeLabelEdit, setEdgeLabelEdit] = useState<{
+    id: string;
+    label: string;
+  } | null>(null);
+  const [showAddMenu, setShowAddMenu] = useState<{
+    x: number;
+    y: number;
+  } | null>(null);
+  const [showPasteMenu, setShowPasteMenu] = useState<{
+    x: number;
+    y: number;
+  } | null>(null);
 
   const pasteOffsetRef = useRef({ x: 40, y: 40 });
   const reactFlowRef = useRef<ReactFlowInstance | null>(null);
 
-  const historyRef = useRef<{ nodes: any[]; edges: any[] }[]>([]);
-  const historyIndexRef = useRef(-1);
-
-  async function persistHistory() {
-    if (!activeWorkspaceId) return;
-    try {
-      const payload = JSON.stringify({
-        history: historyRef.current,
-        index: historyIndexRef.current,
-      });
-      await window.settingsAPI.set(`history_${activeWorkspaceId}`, payload);
-    } catch (err) {
-      console.error("Failed to persist history:", err);
-    }
-  }
-
-  function saveHistory(nodesSnapshot: Node[], edgesSnapshot: Edge[]) {
-    if (isRestoringRef.current) return;
-    const safeNodes = nodesSnapshot.map((n) => ({
-      id: n.id,
-      type: n.type,
-      position: { ...n.position },
-      data: { label: n.data.label, type: n.data.type, color: n.data.color },
-    }));
-    const safeEdges = edgesSnapshot.map((e) => ({ ...e, label: e.label }));
-    historyRef.current = historyRef.current.slice(0, historyIndexRef.current + 1);
-    historyRef.current.push({ nodes: safeNodes, edges: safeEdges });
-    historyIndexRef.current++;
-    if (historyRef.current.length > 50) {
-      historyRef.current = historyRef.current.slice(-50);
-      historyIndexRef.current = historyRef.current.length - 1;
-    }
-    persistHistory();
-  }
-
   const createNode = useCallback(
-    (entity: Entity, entityRows: any[] = []): Node => ({
+    (entity: Entity, entityRows: EntityRow[] = []): Node => ({
       id: entity.id,
       type: "entity",
-      position: {
-        x: snapToGrid ? snap(entity.position_x ?? 200, gridSize) : entity.position_x ?? 200,
-        y: snapToGrid ? snap(entity.position_y ?? 200, gridSize) : entity.position_y ?? 200,
-      },
+      dragHandle: ".card-grip",
+      style: { width: entity.width ?? 340, height: entity.height ?? "auto" },
+      position: { x: entity.position_x ?? 200, y: entity.position_y ?? 200 },
       data: {
+        checkpoint,
+        split: entity.split ?? 40,
+        width: entity.width ?? null,
+        height: entity.height ?? null,
+        changeRows: (update: (current: EntityRow[]) => EntityRow[]) =>
+          setNodes((prev) =>
+            prev.map((n) =>
+              n.id === entity.id
+                ? { ...n, data: { ...n.data, rows: update(n.data.rows) } }
+                : n,
+            ),
+          ),
+        layout: (
+          width: number | null,
+          height: number | null,
+          split: number,
+        ) => {
+          setNodes((prev) =>
+            prev.map((n) =>
+              n.id === entity.id
+                ? {
+                    ...n,
+                    style: { width: width ?? 340, height: height ?? "auto" },
+                    data: { ...n.data, width, height, split },
+                  }
+                : n,
+            ),
+          );
+          void window.entityAPI
+            .layout(entity.id, width, height, split)
+            .then(checkpoint)
+            .catch((e) => alert(e.message));
+        },
         label: entity.name,
         type: entity.type,
         color: entity.color,
         rows: entityRows,
         onRenameLocal: async (newName: string) => {
-          await window.entityAPI.rename(entity.id, newName);
-          setNodes((prev) => prev.map((n) => (n.id === entity.id ? { ...n, data: { ...n.data, label: newName } } : n)));
+          setNodes((prev) =>
+            prev.map((n) =>
+              n.id === entity.id
+                ? { ...n, data: { ...n.data, label: newName } }
+                : n,
+            ),
+          );
         },
         setColor: async (color: string) => {
           await window.entityAPI.updateColor(entity.id, color);
-          setNodes((prev) => prev.map((n) => (n.id === entity.id ? { ...n, data: { ...n.data, color } } : n)));
+          checkpoint();
+          setNodes((prev) =>
+            prev.map((n) =>
+              n.id === entity.id ? { ...n, data: { ...n.data, color } } : n,
+            ),
+          );
         },
         delete: async () => {
+          window.dispatchEvent(new Event("pmg-flush"));
           await window.entityAPI.delete(entity.id);
+          checkpoint();
           setNodes((prev) => prev.filter((n) => n.id !== entity.id));
-          setEdges((prev) => prev.filter((e) => e.source !== entity.id && e.target !== entity.id));
+          setEdges((prev) =>
+            prev.filter(
+              (e) => e.source !== entity.id && e.target !== entity.id,
+            ),
+          );
         },
       },
     }),
-    [snapToGrid, gridSize]
+    [checkpoint],
   );
 
   /* ─── load graph when workspace changes ─── */
   useEffect(() => {
+    let canceled = false;
     async function load() {
       if (!activeWorkspaceId) return;
       const entities = await window.entityAPI.list(activeWorkspaceId);
       const relationships = await window.relationshipAPI.list();
-      
-      const allRows = await window.entityRowAPI.listByWorkspace(activeWorkspaceId);
-      const rowsByEntity: Record<string, any[]> = {};
-      for (const row of allRows as any[]) {
+
+      const allRows =
+        await window.entityRowAPI.listByWorkspace(activeWorkspaceId);
+      const rowsByEntity: Record<string, EntityRow[]> = {};
+      for (const row of allRows) {
         if (!rowsByEntity[row.entity_id]) rowsByEntity[row.entity_id] = [];
         rowsByEntity[row.entity_id].push(row);
       }
-      
-      const newNodes = (entities as any[]).map((e) => createNode(e as Entity, rowsByEntity[e.id] || []));
-      const entityIds = new Set((entities as any[]).map((e) => e.id));
-      const newEdges = (relationships as any[])
-        .filter((rel) => entityIds.has(rel.source_id) && entityIds.has(rel.target_id))
+
+      const newNodes = entities.map((e) =>
+        createNode(e, rowsByEntity[e.id] || []),
+      );
+      const entityIds = new Set(entities.map((e) => e.id));
+      const newEdges = relationships
+        .filter(
+          (rel) => entityIds.has(rel.source_id) && entityIds.has(rel.target_id),
+        )
         .map((rel) => ({
           id: rel.id,
           source: rel.source_id,
@@ -188,12 +220,17 @@ export default function GraphEditor() {
           labelStyle: { fontSize: 12, fill: "#555", fontWeight: 500 },
           animated: smoothAnimations,
         }));
+      if (canceled) return;
       setNodes(newNodes);
       setEdges(newEdges);
-      saveHistory(newNodes, newEdges);
-
-      const savedViewport = await window.settingsAPI.get(`viewport_${activeWorkspaceId}`);
-      if (savedViewport && reactFlowRef.current) {
+      setSelectedNodes([]);
+      setSelectedEdges([]);
+      checkpoint();
+      if (revision) return;
+      const savedViewport = await window.settingsAPI.get(
+        `viewport_${activeWorkspaceId}`,
+      );
+      if (!canceled && savedViewport && reactFlowRef.current) {
         try {
           const vp = JSON.parse(savedViewport);
           reactFlowRef.current.setViewport(vp);
@@ -201,24 +238,14 @@ export default function GraphEditor() {
           /* ignore */
         }
       }
-
-      const savedHistory = await window.settingsAPI.get(`history_${activeWorkspaceId}`);
-      if (savedHistory) {
-        try {
-          const parsed = JSON.parse(savedHistory);
-          if (parsed.history && typeof parsed.index === "number") {
-            historyRef.current = parsed.history;
-            historyIndexRef.current = parsed.index;
-          }
-        } catch {
-          /* ignore */
-        }
-      }
     }
-    /* Only reload graph when workspace changes, not when display settings change */
-    load();
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeWorkspaceId, createNode]);
+    load().catch((e) => {
+      if (!canceled) alert(e.message);
+    });
+    return () => {
+      canceled = true;
+    };
+  }, [activeWorkspaceId, createNode, revision, checkpoint]);
 
   /* ─── auto-save viewport every 2s ─── */
   useEffect(() => {
@@ -226,7 +253,9 @@ export default function GraphEditor() {
     const interval = setInterval(() => {
       if (reactFlowRef.current) {
         const vp = reactFlowRef.current.getViewport();
-        window.settingsAPI.set(`viewport_${activeWorkspaceId}`, JSON.stringify(vp)).catch(console.error);
+        window.settingsAPI
+          .set(`viewport_${activeWorkspaceId}`, JSON.stringify(vp))
+          .catch(console.error);
       }
     }, 2000);
     return () => clearInterval(interval);
@@ -255,33 +284,32 @@ export default function GraphEditor() {
   }, []);
 
   /* ─── node/edge changes ─── */
+  const moving = useRef(new Map<string, { x: number; y: number }>());
   const onNodesChange = useCallback(
-    (changes: any) => {
-      setNodes((prev) => {
-        const updated = applyNodeChanges(changes, prev);
-        for (const change of changes) {
-          if (change.type === "position" && change.position) {
-            const finalX = snapToGrid ? snap(change.position.x, gridSize) : change.position.x;
-            const finalY = snapToGrid ? snap(change.position.y, gridSize) : change.position.y;
-            debouncedPositionUpdate(change.id, finalX, finalY);
-          }
+    (changes: NodeChange[]) => {
+      setNodes((prev) => applyNodeChanges(changes, prev));
+      let changed = false;
+      for (const c of changes) {
+        if (c.type !== "position" || c.dragging === undefined) continue;
+        if (c.position) moving.current.set(c.id, c.position);
+        if (c.dragging) continue;
+        const pos = moving.current.get(c.id);
+        moving.current.delete(c.id);
+        if (pos) {
+          void window.entityAPI
+            .updatePosition(c.id, pos.x, pos.y)
+            .catch((e) => alert(e.message));
+          changed = true;
         }
-        saveHistory(updated, edges);
-        return updated;
-      });
+      }
+      if (changed) checkpoint();
     },
-    [edges, snapToGrid, gridSize]
+    [checkpoint],
   );
-
   const onEdgesChange = useCallback(
-    (changes: any) => {
-      setEdges((prev) => {
-        const updated = applyEdgeChanges(changes, prev);
-        saveHistory(nodes, updated);
-        return updated;
-      });
-    },
-    [nodes]
+    (changes: EdgeChange[]) =>
+      setEdges((prev) => applyEdgeChanges(changes, prev)),
+    [],
   );
 
   const onSelectionChange = useCallback(
@@ -289,7 +317,7 @@ export default function GraphEditor() {
       setSelectedNodes(nodes);
       setSelectedEdges(edges);
     },
-    []
+    [],
   );
 
   /* ─── copy / cut / paste ─── */
@@ -309,13 +337,21 @@ export default function GraphEditor() {
           offset: offset || pasteOffsetRef.current,
         });
 
-        pasteOffsetRef.current = { x: result.offset.x + 40, y: result.offset.y + 40 };
+        pasteOffsetRef.current = {
+          x: result.offset.x + 40,
+          y: result.offset.y + 40,
+        };
 
         const finalNodes = [...nodes, ...result.nodes];
         const finalEdges = [...edges, ...result.edges];
-        setNodes(finalNodes.map((n) => ({ ...n, selected: result.pastedNodeIds.includes(n.id) })));
+        setNodes(
+          finalNodes.map((n) => ({
+            ...n,
+            selected: result.pastedNodeIds.includes(n.id),
+          })),
+        );
         setEdges(finalEdges);
-        saveHistory(finalNodes, finalEdges);
+        checkpoint();
         return result;
       } catch (err) {
         console.error("Paste failed:", err);
@@ -323,7 +359,7 @@ export default function GraphEditor() {
         return null;
       }
     },
-    [nodes, edges, edgeType, smoothAnimations, createNode, saveHistory]
+    [nodes, edges, edgeType, smoothAnimations, createNode, checkpoint],
   );
 
   useEffect(() => {
@@ -336,7 +372,11 @@ export default function GraphEditor() {
       if (event.key === "c") {
         event.preventDefault();
         if (selectedNodes.length === 0) return;
-        const snapshot = buildClipboardSnapshot(selectedNodes, edges, activeWorkspaceId);
+        const snapshot = buildClipboardSnapshot(
+          nodes.filter((n) => selectedNodes.some((s) => s.id === n.id)),
+          edges,
+          activeWorkspaceId,
+        );
         setClipboard(snapshot);
         console.log(`${selectedNodes.length} item(s) copied`);
       }
@@ -345,19 +385,29 @@ export default function GraphEditor() {
       if (event.key === "x") {
         event.preventDefault();
         if (selectedNodes.length === 0) return;
-        const snapshot = buildClipboardSnapshot(selectedNodes, edges, activeWorkspaceId);
+        const snapshot = buildClipboardSnapshot(
+          nodes.filter((n) => selectedNodes.some((s) => s.id === n.id)),
+          edges,
+          activeWorkspaceId,
+        );
         setClipboard(snapshot);
+        window.dispatchEvent(new Event("pmg-flush"));
         // Delete the originals
         const selectedNodeIds = new Set(selectedNodes.map((n) => n.id));
-        for (const node of selectedNodes) await window.entityAPI.delete(node.id);
-        for (const edge of selectedEdges) await window.relationshipAPI.delete(edge.id);
+        for (const node of selectedNodes)
+          await window.entityAPI.delete(node.id);
+        for (const edge of selectedEdges)
+          await window.relationshipAPI.delete(edge.id);
         const newNodes = nodes.filter((n) => !selectedNodeIds.has(n.id));
         const newEdges = edges.filter(
-          (e) => !selectedNodeIds.has(e.source) && !selectedNodeIds.has(e.target) && !selectedEdges.some((se) => se.id === e.id)
+          (e) =>
+            !selectedNodeIds.has(e.source) &&
+            !selectedNodeIds.has(e.target) &&
+            !selectedEdges.some((se) => se.id === e.id),
         );
         setNodes(newNodes);
         setEdges(newEdges);
-        saveHistory(newNodes, newEdges);
+        checkpoint();
       }
 
       // Paste: Ctrl+V
@@ -371,18 +421,39 @@ export default function GraphEditor() {
     }
     window.addEventListener("keydown", handleClipboard);
     return () => window.removeEventListener("keydown", handleClipboard);
-  }, [selectedNodes, selectedEdges, nodes, edges, activeWorkspaceId, setClipboard, doPaste, saveHistory]);
+  }, [
+    selectedNodes,
+    selectedEdges,
+    nodes,
+    edges,
+    activeWorkspaceId,
+    setClipboard,
+    doPaste,
+    checkpoint,
+  ]);
   useEffect(() => {
     async function handleDelete(event: KeyboardEvent) {
       if (isTypingInInput(event)) return;
-      if (event.key !== "Delete") return;
+      if (
+        event.key !== "Delete" ||
+        (!selectedNodes.length && !selectedEdges.length)
+      )
+        return;
+      window.dispatchEvent(new Event("pmg-flush"));
       for (const node of selectedNodes) await window.entityAPI.delete(node.id);
-      for (const edge of selectedEdges) await window.relationshipAPI.delete(edge.id);
-      const newNodes = nodes.filter((n) => !selectedNodes.some((s) => s.id === n.id));
-      const newEdges = edges.filter((e) => !selectedEdges.some((s) => s.id === e.id));
+      for (const edge of selectedEdges)
+        await window.relationshipAPI.delete(edge.id);
+      const newNodes = nodes.filter(
+        (n) => !selectedNodes.some((s) => s.id === n.id),
+      );
+      const newEdges = edges.filter(
+        (e) =>
+          !selectedEdges.some((s) => s.id === e.id) &&
+          !selectedNodes.some((n) => n.id === e.source || n.id === e.target),
+      );
       setNodes(newNodes);
       setEdges(newEdges);
-      saveHistory(newNodes, newEdges);
+      checkpoint();
     }
     window.addEventListener("keydown", handleDelete);
     return () => window.removeEventListener("keydown", handleDelete);
@@ -397,7 +468,10 @@ export default function GraphEditor() {
         wsId = wsList[0].id;
         useAppStore.getState().setActiveWorkspace(wsId);
       } else {
-        const newWs = await window.workspaceAPI.create("Default Workspace", "#7c3aed");
+        const newWs = await window.workspaceAPI.create(
+          "Default Workspace",
+          "#7c3aed",
+        );
         wsId = newWs.id;
         useAppStore.getState().setActiveWorkspace(wsId);
         useAppStore.getState().addWorkspace(newWs);
@@ -412,7 +486,7 @@ export default function GraphEditor() {
       const newNode = createNode(entity);
       const newNodes = [...nodes, newNode];
       setNodes(newNodes);
-      saveHistory(newNodes, edges);
+      checkpoint();
     } catch (err) {
       console.error("Failed to create entity:", err);
       alert("Failed to create entity.");
@@ -422,7 +496,11 @@ export default function GraphEditor() {
   /* ─── connect edge ─── */
   const onConnect: OnConnect = async (connection) => {
     if (!connection.source || !connection.target) return;
-    const rel = await window.relationshipAPI.create(connection.source, connection.target, "related");
+    const rel = await window.relationshipAPI.create(
+      connection.source,
+      connection.target,
+      "related",
+    );
     const newEdge: Edge = {
       id: rel.id,
       source: rel.source_id,
@@ -433,65 +511,11 @@ export default function GraphEditor() {
       labelStyle: { fontSize: 12, fill: "#334155", fontWeight: 500 },
       animated: smoothAnimations,
     };
+    if (edges.some((e) => e.id === rel.id)) return;
     const updatedEdges = [...edges, newEdge];
     setEdges(updatedEdges);
-    saveHistory(
-      nodes.map((n) => ({ ...n, data: { label: n.data.label, type: n.data.type, color: n.data.color } })),
-      updatedEdges.map((e) => ({ ...e }))
-    );
+    checkpoint();
   };
-
-  /* ─── undo/redo ─── */
-  useEffect(() => {
-    function handleKey(event: KeyboardEvent) {
-      const ctrl = event.ctrlKey || event.metaKey;
-      if (!ctrl) return;
-
-      if (event.key === "z" && !event.shiftKey) {
-        event.preventDefault();
-        if (historyIndexRef.current <= 0) return;
-        historyIndexRef.current--;
-        const snapshot = historyRef.current[historyIndexRef.current];
-        isRestoringRef.current = true;
-        const rebuiltNodes = snapshot.nodes.map((snapNode: any) =>
-          createNode({
-            id: snapNode.id,
-            name: snapNode.data.label,
-            type: snapNode.data.type,
-            color: snapNode.data.color,
-            position_x: snapNode.position.x,
-            position_y: snapNode.position.y,
-          } as Entity)
-        );
-        setNodes(rebuiltNodes);
-        setEdges(snapshot.edges);
-        setTimeout(() => (isRestoringRef.current = false), 0);
-      }
-
-      if (event.key === "y" || (event.key === "z" && event.shiftKey)) {
-        event.preventDefault();
-        if (historyIndexRef.current >= historyRef.current.length - 1) return;
-        historyIndexRef.current++;
-        const snapshot = historyRef.current[historyIndexRef.current];
-        isRestoringRef.current = true;
-        const rebuiltNodes = snapshot.nodes.map((snapNode: any) =>
-          createNode({
-            id: snapNode.id,
-            name: snapNode.data.label,
-            type: snapNode.data.type,
-            color: snapNode.data.color,
-            position_x: snapNode.position.x,
-            position_y: snapNode.position.y,
-          } as Entity)
-        );
-        setNodes(rebuiltNodes);
-        setEdges(snapshot.edges);
-        setTimeout(() => (isRestoringRef.current = false), 0);
-      }
-    }
-    window.addEventListener("keydown", handleKey);
-    return () => window.removeEventListener("keydown", handleKey);
-  }, [createNode]);
 
   /* ─── context menu ─── */
   const onNodeContextMenu = (event: any, node: Node) => {
@@ -545,7 +569,14 @@ export default function GraphEditor() {
           + Entity
         </button>
         <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 rounded-md border border-slate-200 dark:border-slate-700 px-1 py-1">
-          {["project", "variable", "database", "server", "api", "subscription"].map((t) => (
+          {[
+            "project",
+            "variable",
+            "database",
+            "server",
+            "api",
+            "subscription",
+          ].map((t) => (
             <button
               key={t}
               onClick={() => createNewEntity(t)}
@@ -570,7 +601,10 @@ export default function GraphEditor() {
             </button>
             {showPasteMenu && (
               <>
-                <div className="fixed inset-0 z-40" onClick={() => setShowPasteMenu(null)} />
+                <div
+                  className="fixed inset-0 z-40"
+                  onClick={() => setShowPasteMenu(null)}
+                />
                 <div className="absolute top-full left-0 mt-2 z-50 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg shadow-lg p-1 min-w-[190px]">
                   <div className="px-2 py-1 text-[10px] uppercase text-slate-400 tracking-wider">
                     {clipboard.nodes.length} item(s) · paste into
@@ -581,10 +615,15 @@ export default function GraphEditor() {
                       onClick={() => handlePasteIntoWorkspace(ws.id)}
                       className="w-full text-left px-2 py-1.5 text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 rounded transition-colors flex items-center gap-2"
                     >
-                      <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: ws.color || "#7c3aed" }} />
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: ws.color || "#7c3aed" }}
+                      />
                       <span className="truncate">{ws.name}</span>
                       {ws.id === activeWorkspaceId && (
-                        <span className="ml-auto text-[9px] uppercase text-slate-400">current</span>
+                        <span className="ml-auto text-[9px] uppercase text-slate-400">
+                          current
+                        </span>
                       )}
                     </button>
                   ))}
@@ -623,6 +662,8 @@ export default function GraphEditor() {
         minZoom={0.2}
         maxZoom={2}
         fitView
+        deleteKeyCode={null}
+        snapToGrid={snapToGrid}
         snapGrid={snapToGrid ? [gridSize, gridSize] : undefined}
       >
         {showMinimap && (
@@ -650,7 +691,11 @@ export default function GraphEditor() {
             e.stopPropagation();
             const node = nodes.find((n) => n.id === contextMenu.nodeId);
             if (node) {
-              const snapshot = buildClipboardSnapshot([node], edges, activeWorkspaceId);
+              const snapshot = buildClipboardSnapshot(
+                [node],
+                edges,
+                activeWorkspaceId,
+              );
               setClipboard(snapshot);
             }
             setContextMenu(null);
@@ -683,7 +728,9 @@ export default function GraphEditor() {
             style={{ top: showAddMenu.y, left: showAddMenu.x }}
           >
             <div className="flex items-center justify-between px-2 py-1 mb-1">
-              <span className="text-[10px] uppercase text-slate-400">Add Entity</span>
+              <span className="text-[10px] uppercase text-slate-400">
+                Add Entity
+              </span>
               <button
                 onClick={() => setShowAddMenu(null)}
                 className="p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 transition-colors"
@@ -692,7 +739,17 @@ export default function GraphEditor() {
                 <X size={12} />
               </button>
             </div>
-            {["project", "variable", "database", "server", "api", "subscription", "account", "hosting", "custom"].map((t) => (
+            {[
+              "project",
+              "variable",
+              "database",
+              "server",
+              "api",
+              "subscription",
+              "account",
+              "hosting",
+              "custom",
+            ].map((t) => (
               <button
                 key={t}
                 onClick={() => {
@@ -715,19 +772,39 @@ export default function GraphEditor() {
             type="text"
             autoFocus
             value={edgeLabelEdit.label}
-            onChange={(e) => setEdgeLabelEdit((prev) => (prev ? { ...prev, label: e.target.value } : null))}
+            onChange={(e) =>
+              setEdgeLabelEdit((prev) =>
+                prev ? { ...prev, label: e.target.value } : null,
+              )
+            }
             onBlur={() => {
               if (edgeLabelEdit) {
-                window.relationshipAPI.rename(edgeLabelEdit.id, edgeLabelEdit.label);
-                setEdges((prev) => prev.map((e) => (e.id === edgeLabelEdit.id ? { ...e, label: edgeLabelEdit.label } : e)));
+                void window.relationshipAPI
+                  .rename(edgeLabelEdit.id, edgeLabelEdit.label)
+                  .then(checkpoint);
+                setEdges((prev) =>
+                  prev.map((e) =>
+                    e.id === edgeLabelEdit.id
+                      ? { ...e, label: edgeLabelEdit.label }
+                      : e,
+                  ),
+                );
                 setEdgeLabelEdit(null);
               }
             }}
             onKeyDown={(e) => {
               if (e.key === "Enter") {
                 if (edgeLabelEdit) {
-                  window.relationshipAPI.rename(edgeLabelEdit.id, edgeLabelEdit.label);
-                  setEdges((prev) => prev.map((ed) => (ed.id === edgeLabelEdit.id ? { ...ed, label: edgeLabelEdit.label } : ed)));
+                  void window.relationshipAPI
+                    .rename(edgeLabelEdit.id, edgeLabelEdit.label)
+                    .then(checkpoint);
+                  setEdges((prev) =>
+                    prev.map((ed) =>
+                      ed.id === edgeLabelEdit.id
+                        ? { ...ed, label: edgeLabelEdit.label }
+                        : ed,
+                    ),
+                  );
                   setEdgeLabelEdit(null);
                 }
               } else if (e.key === "Escape") {

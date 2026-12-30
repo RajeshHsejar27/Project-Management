@@ -45,17 +45,19 @@ export default function DashboardView() {
       const allRels = await window.relationshipAPI.list();
       const entityIds = new Set(entities.map((e: any) => e.id));
       const validRels = allRels.filter((r: any) => entityIds.has(r.source_id) && entityIds.has(r.target_id));
-      let secrets = 0;
-      for (const e of entities as any[]) {
-        const rows = await window.entityRowAPI.list(e.id);
-        secrets += (rows as any[]).filter((r: any) => r.is_secret === 1).length;
-      }
+      const rows=await window.entityRowAPI.listByEntityIds(entities.map(e=>e.id));
+      const secrets=rows.filter(r=>r.is_secret===1).length;
       setStats({ workspaces: ws.length, entities: entities.length, secrets, relationships: validRels.length });
 
-      const alerts = await scanDateAlerts();
+      const alerts = scanDateAlerts(entities,rows);
       setDateAlerts(alerts.filter((a) => a.status !== "future"));
     }
-    load();
+    const tomorrow=new Date(); tomorrow.setHours(24,0,0,0);
+    const refresh=()=>setRefreshKey(k=>k+1);
+    const timer=setTimeout(refresh,Math.max(1,tomorrow.getTime()-Date.now()));
+    window.addEventListener("focus",refresh);
+    load().catch(e=>alert(e.message));
+    return ()=>{clearTimeout(timer);window.removeEventListener("focus",refresh)};
   }, [refreshKey]);
 
   // Refresh stats when navigating back to this tab

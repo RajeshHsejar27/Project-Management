@@ -1,16 +1,50 @@
 import React, { useState, useEffect, useRef, useMemo } from "react";
+import type { NodeProps } from "reactflow";
+import type { EntityRow } from "../../../shared/types";
 import { NodeResizer, Handle, Position } from "reactflow";
 import { GripVertical } from "lucide-react";
 import { isDateKey, parseDateValue } from "../../utils/dateAlerts";
 import { useAppStore } from "../../store/useAppStore";
 
-export default function EntityNode(props: any) {
+interface CardData {
+  label: string;
+  type: string;
+  color?: string;
+  rows: EntityRow[];
+  width: number | null;
+  height: number | null;
+  split: number;
+  changeRows: (update: (rows: EntityRow[]) => EntityRow[]) => void;
+  layout: (width: number | null, height: number | null, split: number) => void;
+  checkpoint: () => void;
+  onRenameLocal: (name: string) => void;
+}
+export default function EntityNode(props: NodeProps<CardData>) {
   const nodeId = props.id;
   const data = props.data;
 
+  const cancelRename = useRef(false);
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(data.label);
-  const [rows, setRows] = useState<any[]>([]);
+  const rows: EntityRow[] = data.rows;
+  const [split, setSplit] = useState<number>(data.split);
+  useEffect(() => setSplit(data.split), [data.split]);
+  const [expanded, setExpanded] = useState("");
+  const [today, setToday] = useState(() => new Date());
+  useEffect(() => {
+    const refresh = () => setToday(new Date());
+    const tomorrow = new Date();
+    tomorrow.setHours(24, 0, 0, 0);
+    const timer = setTimeout(
+      refresh,
+      Math.max(1, tomorrow.getTime() - Date.now()),
+    );
+    window.addEventListener("focus", refresh);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [today]);
   const [showRowManager, setShowRowManager] = useState(true);
   const [newRowKey, setNewRowKey] = useState("");
   const [newRowValue, setNewRowValue] = useState("");
@@ -18,36 +52,29 @@ export default function EntityNode(props: any) {
   const [showSecret, setShowSecret] = useState<Record<string, boolean>>({});
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
   const dragRowRef = useRef<number | null>(null);
-  const [rowLimitToast, setRowLimitToast] = useState<{ show: boolean; message: string }>({ show: false, message: "" });
+  const creating = useRef(false);
   const rowsScrollRef = useRef<HTMLDivElement>(null);
-  const rowsInitializedRef = useRef(false);
-
-  /* Native wheel capture-phase listener — intercepts before ReactFlow's zoom handler */
+  const pending = useRef(new Map<string, EntityRow>());
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const flush = React.useCallback(() => {
+    clearTimeout(timer.current);
+    for (const row of pending.current.values()) {
+      void window.entityRowAPI
+        .update(row.id, row.row_key, row.row_value, !!row.is_secret)
+        .catch((e) => alert(e.message));
+    }
+    if (pending.current.size) data.checkpoint();
+    pending.current.clear();
+  }, []);
   useEffect(() => {
-    const el = rowsScrollRef.current;
-    if (!el) return;
-
-    const handler = (e: WheelEvent) => {
-      const isScrollable = el.scrollHeight > el.clientHeight;
-      if (!isScrollable) return;
-
-      // Only intercept if there's actually more to scroll in that direction
-      const atTop = el.scrollTop <= 0;
-      const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
-      const scrollingDown = e.deltaY > 0;
-      const scrollingUp = e.deltaY < 0;
-
-      const canScrollDown = scrollingDown && !atBottom;
-      const canScrollUp = scrollingUp && !atTop;
-
-      if (canScrollDown || canScrollUp) {
-        e.stopPropagation();
-      }
+    window.addEventListener("beforeunload", flush);
+    window.addEventListener("pmg-flush", flush);
+    return () => {
+      flush();
+      window.removeEventListener("beforeunload", flush);
+      window.removeEventListener("pmg-flush", flush);
     };
-
-    el.addEventListener("wheel", handler, { capture: true });
-    return () => el.removeEventListener("wheel", handler, { capture: true });
-  }, [rows]); // Re-bind when rows change (scrollability may change)
+  }, [flush]);
 
   const zSettings = useAppStore((s) => s.settings);
   const maxRows = parseInt(zSettings["max_rows"] || "20", 10) || 20;
@@ -57,19 +84,14 @@ export default function EntityNode(props: any) {
   }, [data.label]);
 
   useEffect(() => {
-    if (rowsInitializedRef.current) return;
-    if (data.rows && data.rows.length > 0) {
-      setRows(data.rows);
-    } else {
-      loadEntityRows();
-    }
-    loadRowVisibility();
-    rowsInitializedRef.current = true;
-  }, [nodeId, data.rows]);
+    void loadRowVisibility();
+  }, [nodeId]);
 
   async function loadRowVisibility() {
     try {
-      const stored = await window.settingsAPI.get(`entity_rows_visible_${nodeId}`);
+      const stored = await window.settingsAPI.get(
+        `entity_rows_visible_${nodeId}`,
+      );
       if (stored !== null) {
         setShowRowManager(stored !== "false");
       }
@@ -82,22 +104,17 @@ export default function EntityNode(props: any) {
     const next = !showRowManager;
     setShowRowManager(next);
     try {
-      await window.settingsAPI.set(`entity_rows_visible_${nodeId}`, next ? "true" : "false");
+      await window.settingsAPI.set(
+        `entity_rows_visible_${nodeId}`,
+        next ? "true" : "false",
+      );
     } catch (err) {
       console.error("Failed to save row visibility:", err);
     }
   }
 
-  async function loadEntityRows() {
-    try {
-      const entityRows = await window.entityRowAPI.list(nodeId);
-      setRows(entityRows || []);
-    } catch (error) {
-      console.error("Failed to load entity rows:", error);
-    }
-  }
-
   async function saveRename() {
+    if (cancelRename.current) return;
     if (!name || name.trim() === "") {
       setEditing(false);
       setName(data.label);
@@ -105,10 +122,11 @@ export default function EntityNode(props: any) {
     }
     try {
       await window.entityAPI.rename(nodeId, name);
+      data.checkpoint();
       data.onRenameLocal?.(name);
       setEditing(false);
     } catch (err) {
-      console.error("Rename failed:", err);
+      alert("Rename failed. " + String(err));
       setEditing(false);
       setName(data.label);
     }
@@ -116,64 +134,89 @@ export default function EntityNode(props: any) {
 
   async function addRow() {
     if (!newRowKey.trim() && !newRowValue.trim()) return;
-    if (rows.length >= maxRows) {
-      setRowLimitToast({
-        show: true,
-        message: `Row limit reached (${maxRows} rows).`,
-      });
-      setTimeout(() => setRowLimitToast({ show: false, message: "" }), 4000);
-      return;
-    }
+    if (creating.current) return;
+    creating.current = true;
     try {
       const orderIndex = rows.length;
       const newRow = await window.entityRowAPI.create(
         nodeId,
         newRowKey.trim() || "Key",
-        newRowValue.trim(),
+        newRowValue,
         orderIndex,
-        newRowSecret
+        newRowSecret,
       );
-      setRows((prev) => [...prev, newRow]);
+      data.checkpoint();
+      data.changeRows((current) => [...current, newRow]);
+      requestAnimationFrame(() =>
+        rowsScrollRef.current?.scrollTo(0, rowsScrollRef.current.scrollHeight),
+      );
       setNewRowKey("");
       setNewRowValue("");
       setNewRowSecret(false);
     } catch (error) {
-      console.error("Failed to add row:", error);
+      alert(String(error));
+    } finally {
+      creating.current = false;
     }
   }
 
-  async function updateRow(rowId: string, key: string, value: string, isSecret?: boolean) {
-    try {
-      await window.entityRowAPI.update(rowId, key, value, isSecret);
-      setRows((prev) =>
-        prev.map((row) =>
-          row.id === rowId
-            ? { ...row, row_key: key, row_value: value, is_secret: isSecret !== undefined ? (isSecret ? 1 : 0) : row.is_secret }
-            : row
-        )
-      );
-    } catch (error) {
-      console.error("Failed to update row:", error);
-    }
+  function updateRow(
+    rowId: string,
+    key: string,
+    value: string,
+    secret: boolean,
+  ) {
+    const next = rows.map((row) =>
+      row.id === rowId
+        ? { ...row, row_key: key, row_value: value, is_secret: Number(secret) }
+        : row,
+    );
+    data.changeRows((current) =>
+      current.map((row) =>
+        row.id === rowId
+          ? {
+              ...row,
+              row_key: key,
+              row_value: value,
+              is_secret: Number(secret),
+            }
+          : row,
+      ),
+    );
+    pending.current.set(rowId, next.find((row) => row.id === rowId)!);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(flush, 250);
   }
 
   async function deleteRow(rowId: string) {
+    flush();
     try {
       await window.entityRowAPI.delete(rowId);
-      setRows((prev) => prev.filter((row) => row.id !== rowId));
-    } catch (error) {
-      console.error("Failed to delete row:", error);
+      data.checkpoint();
+      data.changeRows((current) => current.filter((row) => row.id !== rowId));
+    } catch (e) {
+      alert(String(e));
     }
   }
 
-  async function reorderRows(updatedRows: any[]) {
+  async function reorderRows(next: EntityRow[]) {
+    flush();
     try {
-      for (const [index, row] of updatedRows.entries()) {
-        await window.entityRowAPI.updateOrder(row.id, index);
-      }
-      setRows(updatedRows);
-    } catch (error) {
-      console.error("Failed to reorder rows:", error);
+      await window.entityRowAPI.reorder(
+        nodeId,
+        next.map((row) => row.id),
+      );
+      data.checkpoint();
+      data.changeRows((current) =>
+        current
+          .map((row) => ({
+            ...row,
+            order_index: next.findIndex((n) => n.id === row.id),
+          }))
+          .sort((a, b) => a.order_index - b.order_index),
+      );
+    } catch (e) {
+      alert(String(e));
     }
   }
 
@@ -206,24 +249,31 @@ export default function EntityNode(props: any) {
   const headerColor = data.color || "#64748b";
 
   const dateAlert = useMemo(() => {
-    const now = new Date();
+    const now = new Date(today);
+    let earliest = Infinity;
     now.setHours(0, 0, 0, 0);
     for (const row of rows) {
-      if (isDateKey(row.row_key)) {
+      if (!row.is_secret && isDateKey(row.row_key)) {
         const date = parseDateValue(row.row_value);
         if (date) {
           const dateOnly = new Date(date);
           dateOnly.setHours(0, 0, 0, 0);
           const msPerDay = 1000 * 60 * 60 * 24;
-          const daysUntil = Math.ceil((dateOnly.getTime() - now.getTime()) / msPerDay);
-          if (daysUntil < 0) return { status: "expired", daysUntil };
-          if (daysUntil <= 7) return { status: "urgent", daysUntil };
-          if (daysUntil <= 30) return { status: "warning", daysUntil };
+          earliest = Math.min(
+            earliest,
+            Math.round((dateOnly.getTime() - now.getTime()) / msPerDay),
+          );
         }
       }
     }
-    return null;
-  }, [rows]);
+    return earliest <= 30
+      ? {
+          daysUntil: earliest,
+          status:
+            earliest < 0 ? "expired" : earliest <= 7 ? "urgent" : "warning",
+        }
+      : null;
+  }, [rows, today]);
 
   const alertColors: Record<string, string> = {
     expired: "#ef4444",
@@ -233,24 +283,40 @@ export default function EntityNode(props: any) {
 
   return (
     <div
-      className="bg-white dark:bg-slate-900 rounded-lg shadow-md border border-slate-200 dark:border-slate-700 overflow-hidden min-w-[200px]"
+      onDoubleClick={(e) => {
+        if ((e.target as Element).closest(".react-flow__resize-control"))
+          data.layout(null, null, split);
+      }}
+      className="bg-white dark:bg-slate-900 rounded-lg shadow-md border border-slate-200 dark:border-slate-700 flex flex-col w-full h-full min-w-[280px]"
       style={{ cursor: editing ? "text" : "grab" }}
     >
       <NodeResizer
-        minWidth={180}
-        minHeight={60}
+        minWidth={280}
+        minHeight={208}
+        onResizeEnd={(_, size) => {
+          void window.entityAPI.updatePosition(nodeId, size.x, size.y);
+          data.layout(size.width, size.height, split);
+        }}
         isVisible={props.selected}
         lineStyle={{ border: "1px solid #7c3aed" }}
         handleStyle={{ width: 8, height: 8, background: "#7c3aed" }}
       />
 
       {/* Connection handles */}
-      <Handle type="target" position={Position.Left} className="!w-2 !h-2 !bg-slate-400 dark:!bg-slate-500" />
-      <Handle type="source" position={Position.Right} className="!w-2 !h-2 !bg-slate-400 dark:!bg-slate-500" />
+      <Handle
+        type="target"
+        position={Position.Left}
+        className="!w-2 !h-2 !bg-slate-400 dark:!bg-slate-500"
+      />
+      <Handle
+        type="source"
+        position={Position.Right}
+        className="!w-2 !h-2 !bg-slate-400 dark:!bg-slate-500"
+      />
 
       {/* Header */}
       <div
-        className="px-3 py-2 flex items-center gap-2"
+        className="card-grip shrink-0 rounded-t-lg px-3 py-2 flex items-center gap-2"
         style={{ backgroundColor: headerColor + "20" }}
       >
         <span
@@ -263,10 +329,14 @@ export default function EntityNode(props: any) {
         {dateAlert && (
           <div
             className="ml-auto px-1.5 py-0.5 rounded-full text-[9px] font-bold text-white flex-shrink-0"
-            style={{ backgroundColor: alertColors[dateAlert.status] || "#64748b" }}
+            style={{
+              backgroundColor: alertColors[dateAlert.status] || "#64748b",
+            }}
             title={`${dateAlert.status}: ${dateAlert.daysUntil}d`}
           >
-            {dateAlert.daysUntil < 0 ? `${Math.abs(dateAlert.daysUntil)}d` : `${dateAlert.daysUntil}d`}
+            {dateAlert.daysUntil < 0
+              ? `${Math.abs(dateAlert.daysUntil)}d`
+              : `${dateAlert.daysUntil}d`}
           </div>
         )}
       </div>
@@ -280,8 +350,9 @@ export default function EntityNode(props: any) {
             onChange={(e) => setName(e.target.value)}
             onBlur={saveRename}
             onKeyDown={(e) => {
-              if (e.key === "Enter") saveRename();
+              if (e.key === "Enter") e.currentTarget.blur();
               if (e.key === "Escape") {
+                cancelRename.current = true;
                 setEditing(false);
                 setName(data.label);
               }
@@ -290,8 +361,11 @@ export default function EntityNode(props: any) {
           />
         ) : (
           <div
-            onDoubleClick={() => setEditing(true)}
-            className="font-semibold text-sm text-slate-900 dark:text-slate-100 cursor-pointer select-none hover:text-violet-600 dark:hover:text-violet-400 transition-colors"
+            onDoubleClick={() => {
+              cancelRename.current = false;
+              setEditing(true);
+            }}
+            className="card-grip truncate font-semibold text-sm text-slate-900 dark:text-slate-100 cursor-pointer select-none hover:text-violet-600 dark:hover:text-violet-400 transition-colors"
           >
             {data.label}
           </div>
@@ -299,7 +373,14 @@ export default function EntityNode(props: any) {
       </div>
 
       {/* Row Manager Toggle */}
-      <div className="px-3 py-1">
+      <div className="nodrag shrink-0 px-3 py-1 flex items-center justify-between">
+        <button
+          title="Reset card dimensions"
+          className="text-xs text-violet-500"
+          onClick={() => data.layout(null, null, split)}
+        >
+          Auto-fit
+        </button>
         <button
           onClick={toggleRowManager}
           className="text-xs text-slate-500 dark:text-slate-400 hover:text-violet-600 dark:hover:text-violet-400 transition-colors"
@@ -310,23 +391,36 @@ export default function EntityNode(props: any) {
 
       {/* Row Manager Panel */}
       {showRowManager && (
-        <div className="px-3 pb-3 border-t border-slate-100 dark:border-slate-800">
+        <div
+          onBlur={flush}
+          className="nodrag nowheel flex-auto flex flex-col min-h-0 px-3 pb-3 border-t border-slate-100 dark:border-slate-800"
+        >
           {/* Add new row */}
-          <div className="flex items-center gap-1 mt-2 mb-2">
+          <div className="shrink-0 flex items-center gap-1 mt-2 mb-2">
             <input
               type="text"
               value={newRowKey}
-              placeholder="Key"
+              placeholder={zSettings.row_placeholder || "Key"}
               onChange={(e) => setNewRowKey(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addRow(); } }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  addRow();
+                }
+              }}
               className="flex-1 min-w-0 px-2 py-1 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded text-slate-900 dark:text-slate-100 outline-none focus:border-violet-500"
             />
             <input
-              type="text"
+              type={newRowSecret ? "password" : "text"}
               value={newRowValue}
               placeholder="Value"
               onChange={(e) => setNewRowValue(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addRow(); } }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  addRow();
+                }
+              }}
               className="flex-1 min-w-0 px-2 py-1 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded text-slate-900 dark:text-slate-100 outline-none focus:border-violet-500"
             />
             <button
@@ -349,47 +443,147 @@ export default function EntityNode(props: any) {
           </div>
 
           {/* Existing rows with drag-to-reorder */}
-          <div ref={rowsScrollRef} className="flex flex-col gap-1 max-h-[600px] overflow-y-auto scrollbar-thin">
+          <div
+            ref={rowsScrollRef}
+            style={{
+              maxHeight: data.height
+                ? undefined
+                : "min(55vh, " + Math.max(1, maxRows) * 26 + "px)",
+            }}
+            className="nowheel flex-auto min-h-0 overflow-y-auto overscroll-contain scrollbar-thin"
+          >
             {rows.map((row, index) => (
               <div
                 key={row.id}
-                draggable
-                onDragStart={() => handleDragStart(index)}
                 onDragOver={(e) => handleDragOver(e, index)}
                 onDrop={(e) => handleDrop(e, index)}
                 onDragEnd={handleDragEnd}
-                className={`flex items-center gap-1 group rounded cursor-move ${
-                  dragOverIndex === index ? "bg-violet-50 dark:bg-violet-900/20 border border-violet-200 dark:border-violet-800" : ""
+                className={`flex items-center gap-1 group rounded ${
+                  dragOverIndex === index
+                    ? "bg-violet-50 dark:bg-violet-900/20 border border-violet-200 dark:border-violet-800"
+                    : ""
                 }`}
               >
-                <div className="cursor-grab active:cursor-grabbing text-slate-300 dark:text-slate-600 px-0.5">
+                <div
+                  draggable
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData("text/plain", String(index));
+                    handleDragStart(index);
+                  }}
+                  className="cursor-grab active:cursor-grabbing text-slate-300 dark:text-slate-600 px-0.5"
+                >
                   <GripVertical size={12} />
                 </div>
-                <div className="flex-1 min-w-0 flex gap-1 py-0.5">
+                <div
+                  className="flex-1 min-w-0 grid items-center py-0.5"
+                  style={{ gridTemplateColumns: split + "% 9px minmax(0,1fr)" }}
+                >
                   <input
                     type="text"
                     value={row.row_key}
-                    onChange={(e) => updateRow(row.id, e.target.value, row.row_value, row.is_secret === 1)}
-                    className="w-1/2 px-1.5 py-0.5 text-[11px] bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded text-slate-700 dark:text-slate-300 outline-none focus:border-violet-500"
+                    onChange={(e) =>
+                      updateRow(
+                        row.id,
+                        e.target.value,
+                        row.row_value,
+                        row.is_secret === 1,
+                      )
+                    }
+                    className="min-w-0 w-full px-1.5 py-0.5 text-[11px] bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded text-slate-700 dark:text-slate-300 outline-none focus:border-violet-500"
                   />
-                  <input
-                    type={showSecret[row.id] ? "text" : row.is_secret === 1 ? "password" : "text"}
-                    value={row.row_value}
-                    onChange={(e) => updateRow(row.id, row.row_key, e.target.value, row.is_secret === 1)}
-                    className="w-1/2 px-1.5 py-0.5 text-[11px] bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded text-slate-700 dark:text-slate-300 outline-none focus:border-violet-500"
-                  />
+                  <div
+                    role="separator"
+                    aria-label="Resize columns"
+                    title="Drag to resize columns"
+                    className="cursor-col-resize touch-none text-center text-slate-400 text-xs"
+                    onPointerDown={(e) =>
+                      e.currentTarget.setPointerCapture(e.pointerId)
+                    }
+                    onPointerMove={(e) => {
+                      if (!e.currentTarget.hasPointerCapture(e.pointerId))
+                        return;
+                      const rect =
+                        e.currentTarget.parentElement!.getBoundingClientRect();
+                      setSplit(
+                        Math.max(
+                          22,
+                          Math.min(
+                            72,
+                            Math.round(
+                              ((e.clientX - rect.left) * 100) / rect.width,
+                            ),
+                          ),
+                        ),
+                      );
+                    }}
+                    onPointerUp={() =>
+                      data.layout(data.width, data.height, split)
+                    }
+                  >
+                    ⋮
+                  </div>
+                  {expanded === row.id && !row.is_secret ? (
+                    <textarea
+                      autoFocus
+                      rows={4}
+                      className="w-full min-w-0 text-xs bg-transparent border rounded p-1"
+                      value={row.row_value ?? ""}
+                      onChange={(e) =>
+                        updateRow(row.id, row.row_key, e.target.value, false)
+                      }
+                      onBlur={() => setExpanded("")}
+                    />
+                  ) : (
+                    <input
+                      title={
+                        row.is_secret
+                          ? "Masked value"
+                          : "Double-click to expand"
+                      }
+                      onDoubleClick={() =>
+                        !row.is_secret && setExpanded(row.id)
+                      }
+                      type={
+                        showSecret[row.id]
+                          ? "text"
+                          : row.is_secret === 1
+                            ? "password"
+                            : "text"
+                      }
+                      value={row.row_value ?? ""}
+                      onChange={(e) =>
+                        updateRow(
+                          row.id,
+                          row.row_key,
+                          e.target.value,
+                          row.is_secret === 1,
+                        )
+                      }
+                      className="min-w-0 w-full px-1.5 py-0.5 text-[11px] bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded text-slate-700 dark:text-slate-300 outline-none focus:border-violet-500"
+                    />
+                  )}
                 </div>
                 <button
-                  onClick={() => setShowSecret((prev) => ({ ...prev, [row.id]: !prev[row.id] }))}
+                  onClick={() =>
+                    setShowSecret((prev) => ({
+                      ...prev,
+                      [row.id]: !prev[row.id],
+                    }))
+                  }
                   className={`opacity-0 group-hover:opacity-100 px-1 py-0.5 text-[10px] rounded transition-opacity ${
                     row.is_secret === 1
                       ? "text-amber-600 dark:text-amber-400"
                       : "text-slate-400 dark:text-slate-500"
                   }`}
                 >
-                  {row.is_secret === 1 ? (showSecret[row.id] ? "👁" : "🔒") : ""}
+                  {row.is_secret === 1
+                    ? showSecret[row.id]
+                      ? "👁"
+                      : "🔒"
+                    : ""}
                 </button>
                 <button
+                  title="Delete row"
                   onClick={() => deleteRow(row.id)}
                   className="opacity-0 group-hover:opacity-100 px-1 py-0.5 text-[10px] text-red-500 hover:text-red-600 transition-opacity"
                 >
@@ -402,23 +596,6 @@ export default function EntityNode(props: any) {
                 No rows yet. Add one above!
               </div>
             )}
-          </div>
-        </div>
-      )}
-
-      {/* Row Limit Toast */}
-      {rowLimitToast.show && (
-        <div className="px-3 pb-2">
-          <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg p-3 animate-pulse">
-            <div className="flex items-center gap-2">
-              <span className="text-amber-600 dark:text-amber-400 text-xs font-bold">⚠ Limit Reached</span>
-            </div>
-            <p className="text-xs text-amber-700 dark:text-amber-300 mt-1">
-              {rowLimitToast.message}
-            </p>
-            <p className="text-[10px] text-amber-500 dark:text-amber-400 mt-1">
-              To increase: Settings → Cards & Rows → Max Rows per Card
-            </p>
           </div>
         </div>
       )}

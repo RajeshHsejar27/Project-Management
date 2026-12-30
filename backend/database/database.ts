@@ -3,58 +3,50 @@ import path from "path";
 import fs from "fs";
 
 let db: Database.Database;
-const SCHEMA_VERSION = "2";
+const SCHEMA_VERSION = "3";
 
-export function getDB() {
-  if (!db) {
-    const { app } = require("electron");
-    const dbPath = path.join(app.getPath("userData"), "database.sqlite");
-    console.log("DB Path:", dbPath);
-    
-    const needsRecreate = checkSchemaMismatch(dbPath);
-    if (needsRecreate) {
-      console.log("Old schema detected. Recreating database...");
-      if (fs.existsSync(dbPath)) {
-        fs.renameSync(dbPath, dbPath + ".backup-" + Date.now());
-      }
+export function openDatabase(dbPath: string) {
+  const existing = fs.existsSync(dbPath);
+  const connection = new Database(dbPath);
+  try {
+    const settings = connection
+      .prepare(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_settings'",
+      )
+      .get();
+    const version =
+      settings &&
+      connection
+        .prepare("SELECT value FROM app_settings WHERE key='schema_version'")
+        .pluck()
+        .get();
+    if (version && !["1", "2", SCHEMA_VERSION].includes(String(version)))
+      throw Error("Unsupported database version " + version);
+    if (existing && version !== SCHEMA_VERSION) {
+      const backup = dbPath + ".backup-" + Date.now();
+      connection.prepare("VACUUM INTO ?").run(backup);
     }
-    
-    db = new Database(dbPath);
-    initializeTables(db);
+    connection.transaction(() => initializeTables(connection))();
+    return connection;
+  } catch (error) {
+    connection.close();
+    throw error;
   }
-  return db;
 }
 
-function checkSchemaMismatch(dbPath: string): boolean {
-  if (!fs.existsSync(dbPath)) return false;
-  try {
-    const tempDb = new Database(dbPath, { readonly: true });
-    // Check if entities table has workspace_id column
-    const cols = tempDb.prepare(`PRAGMA table_info(entities)`).all() as any[];
-    tempDb.close();
-    const hasWorkspaceId = cols.some((c) => c.name === "workspace_id");
-    if (!hasWorkspaceId) {
-      console.log("Schema mismatch: entities table missing workspace_id");
-      return true;
-    }
-    // Check schema version in app_settings
-    const tempDb2 = new Database(dbPath, { readonly: true });
-    try {
-      const row = tempDb2.prepare(`SELECT value FROM app_settings WHERE key = 'schema_version'`).get() as any;
-      tempDb2.close();
-      if (!row || row.value !== SCHEMA_VERSION) {
-        console.log("Schema version mismatch. Expected:", SCHEMA_VERSION, "Got:", row?.value);
-        return true;
-      }
-    } catch {
-      tempDb2.close();
-      return true;
-    }
-    return false;
-  } catch (err) {
-    console.log("Error checking schema:", err);
-    return false;
-  }
+export function closeDatabase() {
+  if (db?.open) db.close();
+}
+
+export function getDB() {
+  return db?.open
+    ? db
+    : (db = openDatabase(
+        path.join(
+          require("electron").app.getPath("userData"),
+          "database.sqlite",
+        ),
+      ));
 }
 
 function initializeTables(db: Database.Database) {
@@ -107,6 +99,8 @@ function initializeTables(db: Database.Database) {
       deleted_at INTEGER
     );
 
+    CREATE TABLE IF NOT EXISTS graph_history(workspace TEXT PRIMARY KEY, cursor INTEGER, snapshots TEXT);
+    CREATE INDEX IF NOT EXISTS rows_by_card ON entity_rows(entity_id,order_index);
     -- App settings
     CREATE TABLE IF NOT EXISTS app_settings (
       key TEXT PRIMARY KEY,
@@ -114,20 +108,44 @@ function initializeTables(db: Database.Database) {
     );
   `);
 
+  const columns = db.pragma("table_info(entities)") as { name: string }[];
+  if (!columns.some((c) => c.name === "workspace_id")) {
+    db.exec("ALTER TABLE entities ADD COLUMN workspace_id TEXT");
+    db.prepare(
+      "INSERT INTO workspaces (id,name,created_at) VALUES ('legacy','Recovered workspace',?)",
+    ).run(Date.now());
+    db.exec("UPDATE entities SET workspace_id='legacy'");
+  }
+  for (const field of ["width", "height", "split"]) {
+    if (!columns.some((c) => c.name === field))
+      db.exec("ALTER TABLE entities ADD COLUMN " + field + " REAL");
+  }
+  if (
+    !(db.pragma("table_info(entity_rows)") as { name: string }[]).some(
+      (c) => c.name === "is_secret",
+    )
+  )
+    db.exec("ALTER TABLE entity_rows ADD COLUMN is_secret INTEGER DEFAULT 0");
   // Set schema version
-  db.prepare(`
+  db.prepare(
+    `
     INSERT INTO app_settings (key, value) VALUES ('schema_version', ?)
     ON CONFLICT(key) DO UPDATE SET value = excluded.value
-  `).run(SCHEMA_VERSION);
+  `,
+  ).run(SCHEMA_VERSION);
 
   // Seed default workspace if none exists
-  const defaultWorkspace = db.prepare(`SELECT id FROM workspaces LIMIT 1`).get() as any;
+  const defaultWorkspace = db
+    .prepare(`SELECT id FROM workspaces LIMIT 1`)
+    .get() as any;
   if (!defaultWorkspace) {
     const { randomUUID } = require("crypto");
-    db.prepare(`
+    db.prepare(
+      `
       INSERT INTO workspaces (id, name, color, created_at)
       VALUES (?, ?, ?, ?)
-    `).run(randomUUID(), "Default Workspace", "#7c3aed", Date.now());
+    `,
+    ).run(randomUUID(), "Default Workspace", "#7c3aed", Date.now());
     console.log("Default workspace created");
   }
 
