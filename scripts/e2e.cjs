@@ -91,6 +91,27 @@ async function run() {
       ".react-flow__resize-control.handle.bottom.right",
     );
     await handle.waitFor();
+    await drag(handle, -340, -240);
+    const min = await storage();
+    assert(
+      min.width >= 280 &&
+        min.width <= 300 &&
+        min.height >= 208 &&
+        min.height <= 228,
+    );
+    await page.keyboard.press("Control+z");
+    await page.waitForTimeout(250);
+    assert.equal((await storage()).width, null);
+    await page.keyboard.press("Control+y");
+    await page.waitForTimeout(250);
+    assert.equal((await storage()).height, min.height);
+    await grip.click();
+    await handle.dblclick();
+    await page.waitForTimeout(250);
+    assert.equal((await storage()).height, null);
+    console.log(
+      "PASS minimum size, resize undo/redo and double-click auto-fit",
+    );
     await drag(handle, 65, -110);
     const saved = await storage();
     console.log("resized", saved.width, saved.height, await card.boundingBox());
@@ -107,6 +128,13 @@ async function run() {
     assert.equal(await zoom(), before);
     await card.getByText("Hide Rows").click();
     await card.getByText("Show Rows").click();
+    await list.hover();
+    await page.mouse.wheel(0, 300);
+    await page.waitForTimeout(200);
+    assert(await list.evaluate((el) => el.scrollTop > 0));
+    assert.equal(await zoom(), before);
+    await page.mouse.wheel(0, -300);
+    await page.waitForTimeout(200);
     await drag(card.locator("[role=separator]").first(), 35, 0);
     assert((await storage()).split > 40);
     const initialX = (await storage()).position_x;
@@ -174,6 +202,14 @@ async function run() {
     await page.keyboard.press("Control+z");
     await keys.waitFor();
     assert.equal((await storage()).rows.length, 8);
+    await grip.click();
+    await page.keyboard.press("Control+x");
+    await cards.waitFor({ state: "detached" });
+    await page.keyboard.press("Control+v");
+    await keys.waitFor();
+    assert.equal((await storage()).rows[0].row_value, "new value");
+    assert.equal((await storage()).width, saved.width);
+    console.log("PASS cut and paste with layout and edited rows");
     await card.getByText("Auto-fit").click();
     await page.waitForTimeout(200);
     assert.equal((await storage()).height, null);
@@ -220,6 +256,16 @@ async function run() {
     console.log(
       "PASS date severity, grid, unique row indexes, reorder rollback",
     );
+    const file = path.join(root, "export.xlsx");
+    await app.evaluate(({ dialog }, file) => {
+      dialog.showSaveDialog = async () => ({ filePath: file, canceled: false });
+      dialog.showMessageBox = async () => ({ response: 0 });
+    }, file);
+    await page.evaluate(() => window.dataAPI.exportCards());
+    const workbook = require("xlsx").readFile(file);
+    const content = JSON.stringify(workbook.Sheets);
+    assert(content.includes("Private") && !content.includes("SensitiveTest"));
+    console.log("PASS default spreadsheet export omits masked values");
     await goto("/search");
     await page
       .getByPlaceholder("Search cards, keys, values...")
