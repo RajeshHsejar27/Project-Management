@@ -322,6 +322,34 @@ async function run() {
       await window.entityAPI.history(ws.id, -1);
       localStorage.setItem("pmg-test", "retained");
     });
+    await goto("/graph");
+    await page.reload();
+    await card.locator('[title^="expired:"]').waitFor();
+    await page.evaluate(() => {
+      const RealDate = window.Date;
+      window.Date = class extends RealDate {
+        constructor(...args) {
+          super(...(args.length ? args : ["2000-01-01T12:00:00"]));
+        }
+      };
+      window.dispatchEvent(new Event("focus"));
+    });
+    await card.locator('[title^="urgent: 0d"]').waitFor();
+    await page.reload();
+    await card.locator('[title^="expired:"]').waitFor();
+    const wsA = page.getByText("Default Workspace", { exact: true }).first();
+    const wsB = page.getByText("Second", { exact: true }).first();
+    await wsB.click();
+    await wsA.click();
+    await wsB.click();
+    await cards.nth(1).waitFor();
+    await page.waitForTimeout(200);
+    assert.equal(await cards.count(), 2);
+    assert.equal(await page.locator(".react-flow__edge").count(), 1);
+    await wsA.click();
+    await cards.nth(1).waitFor({ state: "detached" });
+    await card.locator('[title^="expired:"]').waitFor();
+    console.log("PASS focus refresh and rapid workspace switching");
     assert.deepEqual(errors, []);
     await app.evaluate(({ app, dialog }, target) => {
       dialog.showOpenDialog = async () => ({
