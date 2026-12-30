@@ -12,7 +12,11 @@ import {
   Cloud,
   Box,
   Settings,
+  AlertTriangle,
+  Calendar,
+  Clock,
 } from "lucide-react";
+import { scanDateAlerts, DateAlert } from "../utils/dateAlerts";
 import Sidebar from "../layout/Sidebar";
 
 const typeIcons: Record<string, any> = {
@@ -30,22 +34,49 @@ const typeIcons: Record<string, any> = {
 export default function DashboardView() {
   const navigate = useNavigate();
   const [stats, setStats] = useState({ workspaces: 0, entities: 0, secrets: 0, relationships: 0 });
+  const [dateAlerts, setDateAlerts] = useState<DateAlert[]>([]);
+  const [refreshKey, setRefreshKey] = useState(0);
 
   useEffect(() => {
     async function load() {
       const ws = await window.workspaceAPI.list();
       const entities = await window.entityAPI.list();
-      const rels = await window.relationshipAPI.list();
+      // Count only valid relationships (both endpoints still exist)
+      const allRels = await window.relationshipAPI.list();
+      const entityIds = new Set(entities.map((e: any) => e.id));
+      const validRels = allRels.filter((r: any) => entityIds.has(r.source_id) && entityIds.has(r.target_id));
       let secrets = 0;
-      // Count secrets
       for (const e of entities as any[]) {
         const rows = await window.entityRowAPI.list(e.id);
         secrets += (rows as any[]).filter((r: any) => r.is_secret === 1).length;
       }
-      setStats({ workspaces: ws.length, entities: entities.length, secrets, relationships: rels.length });
+      setStats({ workspaces: ws.length, entities: entities.length, secrets, relationships: validRels.length });
+
+      const alerts = await scanDateAlerts();
+      setDateAlerts(alerts.filter((a) => a.status !== "future"));
     }
     load();
+  }, [refreshKey]);
+
+  // Refresh stats when navigating back to this tab
+  useEffect(() => {
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") setRefreshKey((k) => k + 1);
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => document.removeEventListener("visibilitychange", handleVisibility);
   }, []);
+
+  const statusBadge = (status: DateAlert["status"]) => {
+    const styles = {
+      expired: "bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400",
+      urgent: "bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400",
+      warning: "bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400",
+      future: "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400",
+    };
+    const labels = { expired: "Expired", urgent: "< 7 days", warning: "< 30 days", future: "Future" };
+    return <span className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${styles[status]}`}>{labels[status]}</span>;
+  };
 
   const cards = [
     { label: "Workspaces", value: stats.workspaces, color: "text-violet-500", icon: Folder },
@@ -78,13 +109,55 @@ export default function DashboardView() {
           })}
         </div>
 
+        {/* Date Alerts Section */}
+        {dateAlerts.length > 0 && (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 shadow-sm mb-6">
+            <div className="flex items-center gap-2 mb-4">
+              <AlertTriangle size={18} className="text-amber-500" />
+              <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">Expiring Soon</h2>
+            </div>
+            <div className="space-y-2">
+              {dateAlerts.slice(0, 10).map((alert) => (
+                <div
+                  key={`${alert.entityId}-${alert.key}`}
+                  onClick={() => navigate("/graph")}
+                  className="flex items-center gap-3 p-3 rounded-lg bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                >
+                  <span
+                    className="w-3 h-3 rounded-full flex-shrink-0"
+                    style={{ backgroundColor: alert.entityColor }}
+                  />
+                  <div className="flex-1 min-w-0">
+                    <div className="font-medium text-sm text-slate-900 dark:text-slate-100 truncate">
+                      {alert.entityName}
+                    </div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400">
+                      {alert.key}: {alert.value}
+                    </div>
+                  </div>
+                  {statusBadge(alert.status)}
+                  <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                    <Calendar size={12} />
+                    {alert.daysUntil < 0 ? `${Math.abs(alert.daysUntil)}d ago` : `${alert.daysUntil}d left`}
+                  </div>
+                </div>
+              ))}
+              {dateAlerts.length > 10 && (
+                <div className="text-center text-xs text-slate-400 py-2">
+                  + {dateAlerts.length - 10} more items
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 shadow-sm">
             <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100 mb-4">Quick Actions</h2>
             <div className="flex flex-col gap-2">
               <button
                 onClick={() => navigate("/graph")}
-                className="flex items-center gap-3 px-4 py-3 rounded-lg bg-violet-50 dark:bg-violet-900/20 text-violet-700 dark:text-violet-300 hover:bg-violet-100 dark:hover:bg-violet-900/30 transition-colors text-sm font-medium"
+                className="flex items-center gap-3 px-4 py-3 rounded-lg pm-accent-bg-light text-[var(--pm-accent)] dark:text-[var(--pm-accent)] hover:brightness-95 transition-colors text-sm font-medium"
               >
                 <LayoutDashboard size={18} />
                 Open Graph Editor
@@ -109,7 +182,7 @@ export default function DashboardView() {
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 shadow-sm">
             <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100 mb-4">About</h2>
             <p className="text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
-              Project Manager is a local-first desktop application for visually organizing projects,
+              Project Manager (PMG) is a local-first desktop application for visually organizing projects,
               infrastructure, secrets, variables, and their relationships using an interactive graph.
             </p>
             <div className="mt-4 text-xs text-slate-400 dark:text-slate-600">

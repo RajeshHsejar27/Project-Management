@@ -3,12 +3,13 @@ import React, { useEffect, useRef } from "react";
 interface Props {
   x: number;
   y: number;
+  onCopy: (e: React.MouseEvent) => void;
   onDelete: (e: React.MouseEvent) => void;
   onColor: (color: string, e: React.MouseEvent) => void;
   onClose: () => void;
 }
 
-export default function ContextMenu({ x, y, onDelete, onColor, onClose }: Props) {
+export default function ContextMenu({ x, y, onCopy, onDelete, onColor, onClose }: Props) {
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -32,6 +33,12 @@ export default function ContextMenu({ x, y, onDelete, onColor, onClose }: Props)
       style={{ top: y, left: x }}
       onContextMenu={(e) => e.preventDefault()}
     >
+      <div
+        className="px-2 py-1.5 text-sm text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 rounded cursor-pointer transition-colors"
+        onClick={onCopy}
+      >
+        Copy
+      </div>
       <div
         className="px-2 py-1.5 text-sm text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded cursor-pointer transition-colors"
         onClick={onDelete}

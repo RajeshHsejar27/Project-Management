@@ -20,11 +20,30 @@ export function createEntityRow(
   return { id, entity_id: entityId, row_key: rowKey, row_value: rowValue, is_secret: isSecret ? 1 : 0, order_index: orderIndex };
 }
 
-export function getEntityRows(entityId: string) {
+export function getEntityRowsByEntityId(entityId: string) {
   const db = getDB();
   return db.prepare(`
     SELECT * FROM entity_rows WHERE entity_id = ? ORDER BY order_index
   `).all(entityId);
+}
+
+export function getEntityRowsByWorkspace(workspaceId: string) {
+  const db = getDB();
+  return db.prepare(`
+    SELECT er.* FROM entity_rows er
+    INNER JOIN entities e ON er.entity_id = e.id
+    WHERE e.workspace_id = ?
+    ORDER BY er.entity_id, er.order_index
+  `).all(workspaceId);
+}
+
+export function getEntityRowsByEntityIds(entityIds: string[]) {
+  const db = getDB();
+  if (entityIds.length === 0) return [];
+  const placeholders = entityIds.map(() => "?").join(",");
+  return db.prepare(`
+    SELECT * FROM entity_rows WHERE entity_id IN (${placeholders}) ORDER BY order_index
+  `).all(...entityIds);
 }
 
 export function updateEntityRow(

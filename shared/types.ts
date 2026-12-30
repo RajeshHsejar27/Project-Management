@@ -30,6 +30,38 @@ export interface Relationship {
   type: string;
 }
 
+/**
+ * Serializable clipboard snapshot for copying/pasting entities across workspaces.
+ * Plain data only (no React/function refs) so it can be stored in the zustand
+ * store, persisted via settingsAPI, and restored after navigation/restarts.
+ */
+export interface ClipboardEntityNode {
+  id: string;
+  label: string;
+  type: string;
+  color?: string;
+  position_x: number;
+  position_y: number;
+  rows: Array<{
+    row_key: string;
+    row_value: string;
+    is_secret: number;
+    order_index: number;
+  }>;
+}
+
+export interface ClipboardEdge {
+  source: string;
+  target: string;
+  label?: string;
+}
+
+export interface ClipboardSnapshot {
+  sourceWorkspaceId?: string | null;
+  nodes: ClipboardEntityNode[];
+  edges: ClipboardEdge[];
+}
+
 export interface AppSetting {
   key: string;
   value: string;
@@ -59,6 +91,8 @@ export interface EntityAPI {
 export interface EntityRowAPI {
   create(entityId: string, rowKey: string, rowValue: string, orderIndex: number, isSecret?: boolean): Promise<EntityRow>;
   list(entityId: string): Promise<EntityRow[]>;
+  listByWorkspace(workspaceId: string): Promise<EntityRow[]>;
+  listByEntityIds(entityIds: string[]): Promise<EntityRow[]>;
   update(id: string, rowKey: string, rowValue: string, isSecret?: boolean): Promise<void>;
   updateOrder(id: string, orderIndex: number): Promise<void>;
   delete(id: string): Promise<void>;
@@ -76,9 +110,24 @@ export interface BackupAPI {
   restore(filename: string): Promise<void>;
 }
 
+export interface TrashAPI {
+  list(): Promise<any[]>;
+  restore(id: string): Promise<any>;
+  delete(id: string): Promise<void>;
+  empty(): Promise<void>;
+  purge(days: number): Promise<{ deleted: number }>;
+}
+
 export interface DataAPI {
   exportCards(workspaceId?: string, entityIds?: string[]): Promise<string>;
-  importCards(filePath: string, targetWorkspaceId?: string): Promise<{ created: number; skipped: number }>;
+  importCards(fileData: number[], targetWorkspaceId?: string): Promise<{
+    created: number;
+    workspaces?: number;
+    entities?: number;
+    rows?: number;
+    relationships?: number;
+    skipped: number;
+  }>;
 }
 
 export interface SettingsAPI {
@@ -97,6 +146,7 @@ declare global {
     backupAPI: BackupAPI;
     dataAPI: DataAPI;
     settingsAPI: SettingsAPI;
+    trashAPI: TrashAPI;
   }
 }
 

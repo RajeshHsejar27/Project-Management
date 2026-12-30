@@ -30,9 +30,29 @@ export function updateWorkspace(id: string, name: string, color?: string) {
 
 export function deleteWorkspace(id: string) {
   const db = getDB();
-  db.prepare(`DELETE FROM workspaces WHERE id = ?`).run(id);
-  // entities and rows cascade via delete triggers, relationships validated below
-  validateRelationships();
+
+  // Wrap in transaction for atomicity
+  const deleteTransaction = db.transaction(() => {
+    // 1. Get all entity IDs in this workspace
+    const entityRows = db.prepare(`SELECT id FROM entities WHERE workspace_id = ?`).all(id) as any[];
+    const entityIds = entityRows.map((e) => e.id);
+
+    // 2. Delete all entity rows for those entities
+    if (entityIds.length > 0) {
+      const placeholders = entityIds.map(() => "?").join(",");
+      db.prepare(`DELETE FROM entity_rows WHERE entity_id IN (${placeholders})`).run(...entityIds);
+      // 3. Delete all relationships involving those entities
+      db.prepare(`DELETE FROM relationships WHERE source_id IN (${placeholders}) OR target_id IN (${placeholders})`).run(...entityIds, ...entityIds);
+    }
+
+    // 4. Delete all entities in this workspace
+    db.prepare(`DELETE FROM entities WHERE workspace_id = ?`).run(id);
+
+    // 5. Delete the workspace itself
+    db.prepare(`DELETE FROM workspaces WHERE id = ?`).run(id);
+  });
+
+  deleteTransaction();
 }
 
 export function setActiveWorkspace(id: string) {

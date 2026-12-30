@@ -33,6 +33,8 @@ contextBridge.exposeInMainWorld("entityRowAPI", {
   create: (entityId: string, rowKey: string, rowValue: string, orderIndex: number, isSecret?: boolean) =>
     ipcRenderer.invoke("entityRow:create", entityId, rowKey, rowValue, orderIndex, isSecret),
   list: (entityId: string) => ipcRenderer.invoke("entityRow:list", entityId),
+  listByWorkspace: (workspaceId: string) => ipcRenderer.invoke("entityRow:listByWorkspace", workspaceId),
+  listByEntityIds: (entityIds: string[]) => ipcRenderer.invoke("entityRow:listByEntityIds", entityIds),
   update: (id: string, rowKey: string, rowValue: string, isSecret?: boolean) =>
     ipcRenderer.invoke("entityRow:update", id, rowKey, rowValue, isSecret),
   updateOrder: (id: string, orderIndex: number) =>
@@ -60,8 +62,8 @@ contextBridge.exposeInMainWorld("backupAPI", {
 contextBridge.exposeInMainWorld("dataAPI", {
   exportCards: (workspaceId?: string, entityIds?: string[]) =>
     ipcRenderer.invoke("data:export", workspaceId, entityIds),
-  importCards: (filePath: string, targetWorkspaceId?: string) =>
-    ipcRenderer.invoke("data:import", filePath, targetWorkspaceId),
+  importCards: (fileData: number[], targetWorkspaceId?: string) =>
+    ipcRenderer.invoke("data:import", fileData, targetWorkspaceId),
 });
 
 // Settings API
@@ -69,4 +71,13 @@ contextBridge.exposeInMainWorld("settingsAPI", {
   get: (key: string) => ipcRenderer.invoke("settings:get", key),
   set: (key: string, value: string) => ipcRenderer.invoke("settings:set", key, value),
   getAll: () => ipcRenderer.invoke("settings:getAll"),
+});
+
+// Trash API
+contextBridge.exposeInMainWorld("trashAPI", {
+  list: () => ipcRenderer.invoke("trash:list"),
+  restore: (id: string) => ipcRenderer.invoke("trash:restore", id),
+  delete: (id: string) => ipcRenderer.invoke("trash:delete", id),
+  empty: () => ipcRenderer.invoke("trash:empty"),
+  purge: (days: number) => ipcRenderer.invoke("trash:purge", days),
 });

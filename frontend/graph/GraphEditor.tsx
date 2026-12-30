@@ -9,18 +9,44 @@ import ReactFlow, {
   applyEdgeChanges,
   SelectionMode,
   MiniMap,
-  useReactFlow,
   ReactFlowInstance,
+  useReactFlow,
 } from "reactflow";
+import { X } from "lucide-react";
 import "reactflow/dist/style.css";
 import EntityNode from "./nodes/EntityNode";
 import ContextMenu from "./components/ContextMenu";
 import { Entity } from "../../shared/types";
 import { useAppStore } from "../store/useAppStore";
+import {
+  buildClipboardSnapshot,
+  pasteClipboardToWorkspace,
+} from "../utils/cloneEntities";
 
-/* ─── helpers ─── */
-const SNAP_GRID = 20;
-const snap = (n: number) => Math.round(n / SNAP_GRID) * SNAP_GRID;
+/* ─── EdgeUpdater: lives inside ReactFlow to use useReactFlow hook ─── */
+function EdgeUpdater({ edgeType, animated }: { edgeType: string; animated: boolean }) {
+  const { setEdges, getEdges } = useReactFlow();
+  const didRun = useRef(false);
+
+  useEffect(() => {
+    /* Only run once on mount to avoid cascading re-renders that break input focus */
+    if (didRun.current) return;
+    didRun.current = true;
+    const currentEdges = getEdges();
+    if (!currentEdges.length) return;
+    const updated = currentEdges.map((e: any) => ({
+      ...e,
+      type: edgeType,
+      animated,
+    }));
+    setEdges(updated);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  return null;
+}
+const SNAP_GRID_DEFAULT = 20;
+const snap = (n: number, grid: number) => Math.round(n / grid) * grid;
 
 const debounceMap = new Map<string, ReturnType<typeof setTimeout>>();
 function debouncedPositionUpdate(id: string, x: number, y: number) {
@@ -43,12 +69,18 @@ const edgeTypeMap: Record<string, string> = {
 export default function GraphEditor() {
   const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
   const settings = useAppStore((s) => s.settings);
+  const workspaces = useAppStore((s) => s.workspaces);
+  const clipboard = useAppStore((s) => s.clipboard);
+  const setClipboard = useAppStore((s) => s.setClipboard);
 
+  // Resolve all settings with defaults
   const snapToGrid = settings["snap_to_grid"] === "true";
+  const gridSize = parseInt(settings["grid_size"] || `${SNAP_GRID_DEFAULT}`, 10) || SNAP_GRID_DEFAULT;
   const connectionStyle = settings["connection_style"] || "smooth";
   const edgeType = edgeTypeMap[connectionStyle] || "default";
+  const showMinimap = settings["show_minimap"] !== "false";
+  const smoothAnimations = settings["smooth_animations"] !== "false";
 
-  const [spacePressed, setSpacePressed] = useState(false);
   const isRestoringRef = useRef(false);
   const [nodes, setNodes] = useState<Node[]>([]);
   const [edges, setEdges] = useState<Edge[]>([]);
@@ -57,11 +89,26 @@ export default function GraphEditor() {
   const [selectedEdges, setSelectedEdges] = useState<Edge[]>([]);
   const [edgeLabelEdit, setEdgeLabelEdit] = useState<{ id: string; label: string } | null>(null);
   const [showAddMenu, setShowAddMenu] = useState<{ x: number; y: number } | null>(null);
+  const [showPasteMenu, setShowPasteMenu] = useState<{ x: number; y: number } | null>(null);
 
+  const pasteOffsetRef = useRef({ x: 40, y: 40 });
   const reactFlowRef = useRef<ReactFlowInstance | null>(null);
 
   const historyRef = useRef<{ nodes: any[]; edges: any[] }[]>([]);
   const historyIndexRef = useRef(-1);
+
+  async function persistHistory() {
+    if (!activeWorkspaceId) return;
+    try {
+      const payload = JSON.stringify({
+        history: historyRef.current,
+        index: historyIndexRef.current,
+      });
+      await window.settingsAPI.set(`history_${activeWorkspaceId}`, payload);
+    } catch (err) {
+      console.error("Failed to persist history:", err);
+    }
+  }
 
   function saveHistory(nodesSnapshot: Node[], edgesSnapshot: Edge[]) {
     if (isRestoringRef.current) return;
@@ -75,20 +122,26 @@ export default function GraphEditor() {
     historyRef.current = historyRef.current.slice(0, historyIndexRef.current + 1);
     historyRef.current.push({ nodes: safeNodes, edges: safeEdges });
     historyIndexRef.current++;
+    if (historyRef.current.length > 50) {
+      historyRef.current = historyRef.current.slice(-50);
+      historyIndexRef.current = historyRef.current.length - 1;
+    }
+    persistHistory();
   }
 
   const createNode = useCallback(
-    (entity: Entity): Node => ({
+    (entity: Entity, entityRows: any[] = []): Node => ({
       id: entity.id,
       type: "entity",
       position: {
-        x: snapToGrid ? snap(entity.position_x ?? 200) : entity.position_x ?? 200,
-        y: snapToGrid ? snap(entity.position_y ?? 200) : entity.position_y ?? 200,
+        x: snapToGrid ? snap(entity.position_x ?? 200, gridSize) : entity.position_x ?? 200,
+        y: snapToGrid ? snap(entity.position_y ?? 200, gridSize) : entity.position_y ?? 200,
       },
       data: {
         label: entity.name,
         type: entity.type,
         color: entity.color,
+        rows: entityRows,
         onRenameLocal: async (newName: string) => {
           await window.entityAPI.rename(entity.id, newName);
           setNodes((prev) => prev.map((n) => (n.id === entity.id ? { ...n, data: { ...n.data, label: newName } } : n)));
@@ -104,7 +157,7 @@ export default function GraphEditor() {
         },
       },
     }),
-    [snapToGrid]
+    [snapToGrid, gridSize]
   );
 
   /* ─── load graph when workspace changes ─── */
@@ -113,8 +166,15 @@ export default function GraphEditor() {
       if (!activeWorkspaceId) return;
       const entities = await window.entityAPI.list(activeWorkspaceId);
       const relationships = await window.relationshipAPI.list();
-      const newNodes = (entities as any[]).map((e) => createNode(e as Entity));
-      // Filter relationships to only those where both endpoints are in this workspace
+      
+      const allRows = await window.entityRowAPI.listByWorkspace(activeWorkspaceId);
+      const rowsByEntity: Record<string, any[]> = {};
+      for (const row of allRows as any[]) {
+        if (!rowsByEntity[row.entity_id]) rowsByEntity[row.entity_id] = [];
+        rowsByEntity[row.entity_id].push(row);
+      }
+      
+      const newNodes = (entities as any[]).map((e) => createNode(e as Entity, rowsByEntity[e.id] || []));
       const entityIds = new Set((entities as any[]).map((e) => e.id));
       const newEdges = (relationships as any[])
         .filter((rel) => entityIds.has(rel.source_id) && entityIds.has(rel.target_id))
@@ -126,12 +186,12 @@ export default function GraphEditor() {
           type: edgeType,
           style: { strokeWidth: 2, stroke: "#64748b" },
           labelStyle: { fontSize: 12, fill: "#555", fontWeight: 500 },
+          animated: smoothAnimations,
         }));
       setNodes(newNodes);
       setEdges(newEdges);
       saveHistory(newNodes, newEdges);
 
-      // restore viewport if saved
       const savedViewport = await window.settingsAPI.get(`viewport_${activeWorkspaceId}`);
       if (savedViewport && reactFlowRef.current) {
         try {
@@ -141,9 +201,24 @@ export default function GraphEditor() {
           /* ignore */
         }
       }
+
+      const savedHistory = await window.settingsAPI.get(`history_${activeWorkspaceId}`);
+      if (savedHistory) {
+        try {
+          const parsed = JSON.parse(savedHistory);
+          if (parsed.history && typeof parsed.index === "number") {
+            historyRef.current = parsed.history;
+            historyIndexRef.current = parsed.index;
+          }
+        } catch {
+          /* ignore */
+        }
+      }
     }
+    /* Only reload graph when workspace changes, not when display settings change */
     load();
-  }, [activeWorkspaceId, createNode, edgeType]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeWorkspaceId, createNode]);
 
   /* ─── auto-save viewport every 2s ─── */
   useEffect(() => {
@@ -168,25 +243,6 @@ export default function GraphEditor() {
   }
 
   useEffect(() => {
-    function handleKeyDown(event: KeyboardEvent) {
-      if (isTypingInInput(event)) return;
-      if (event.code === "Space") {
-        setSpacePressed(true);
-        event.preventDefault();
-      }
-    }
-    function handleKeyUp(event: KeyboardEvent) {
-      if (event.code === "Space") setSpacePressed(false);
-    }
-    window.addEventListener("keydown", handleKeyDown);
-    window.addEventListener("keyup", handleKeyUp);
-    return () => {
-      window.removeEventListener("keydown", handleKeyDown);
-      window.removeEventListener("keyup", handleKeyUp);
-    };
-  }, []);
-
-  useEffect(() => {
     function handleSelectAll(event: KeyboardEvent) {
       if (isTypingInInput(event)) return;
       const ctrl = event.ctrlKey || event.metaKey;
@@ -205,8 +261,8 @@ export default function GraphEditor() {
         const updated = applyNodeChanges(changes, prev);
         for (const change of changes) {
           if (change.type === "position" && change.position) {
-            const finalX = snapToGrid ? snap(change.position.x) : change.position.x;
-            const finalY = snapToGrid ? snap(change.position.y) : change.position.y;
+            const finalX = snapToGrid ? snap(change.position.x, gridSize) : change.position.x;
+            const finalY = snapToGrid ? snap(change.position.y, gridSize) : change.position.y;
             debouncedPositionUpdate(change.id, finalX, finalY);
           }
         }
@@ -214,7 +270,7 @@ export default function GraphEditor() {
         return updated;
       });
     },
-    [edges, snapToGrid]
+    [edges, snapToGrid, gridSize]
   );
 
   const onEdgesChange = useCallback(
@@ -236,7 +292,86 @@ export default function GraphEditor() {
     []
   );
 
-  /* ─── delete key ─── */
+  /* ─── copy / cut / paste ─── */
+  const doPaste = useCallback(
+    async (targetWorkspaceId: string, offset?: { x: number; y: number }) => {
+      const clip = useAppStore.getState().clipboard;
+      if (!clip || clip.nodes.length === 0) return null;
+      if (!targetWorkspaceId) return null;
+
+      try {
+        const result = await pasteClipboardToWorkspace({
+          snapshot: clip,
+          targetWorkspaceId,
+          edgeType,
+          smoothAnimations,
+          buildNode: (entity, rows) => createNode(entity, rows),
+          offset: offset || pasteOffsetRef.current,
+        });
+
+        pasteOffsetRef.current = { x: result.offset.x + 40, y: result.offset.y + 40 };
+
+        const finalNodes = [...nodes, ...result.nodes];
+        const finalEdges = [...edges, ...result.edges];
+        setNodes(finalNodes.map((n) => ({ ...n, selected: result.pastedNodeIds.includes(n.id) })));
+        setEdges(finalEdges);
+        saveHistory(finalNodes, finalEdges);
+        return result;
+      } catch (err) {
+        console.error("Paste failed:", err);
+        alert("Failed to paste: " + String(err));
+        return null;
+      }
+    },
+    [nodes, edges, edgeType, smoothAnimations, createNode, saveHistory]
+  );
+
+  useEffect(() => {
+    async function handleClipboard(event: KeyboardEvent) {
+      if (isTypingInInput(event)) return;
+      const ctrl = event.ctrlKey || event.metaKey;
+      if (!ctrl) return;
+
+      // Copy: Ctrl+C
+      if (event.key === "c") {
+        event.preventDefault();
+        if (selectedNodes.length === 0) return;
+        const snapshot = buildClipboardSnapshot(selectedNodes, edges, activeWorkspaceId);
+        setClipboard(snapshot);
+        console.log(`${selectedNodes.length} item(s) copied`);
+      }
+
+      // Cut: Ctrl+X
+      if (event.key === "x") {
+        event.preventDefault();
+        if (selectedNodes.length === 0) return;
+        const snapshot = buildClipboardSnapshot(selectedNodes, edges, activeWorkspaceId);
+        setClipboard(snapshot);
+        // Delete the originals
+        const selectedNodeIds = new Set(selectedNodes.map((n) => n.id));
+        for (const node of selectedNodes) await window.entityAPI.delete(node.id);
+        for (const edge of selectedEdges) await window.relationshipAPI.delete(edge.id);
+        const newNodes = nodes.filter((n) => !selectedNodeIds.has(n.id));
+        const newEdges = edges.filter(
+          (e) => !selectedNodeIds.has(e.source) && !selectedNodeIds.has(e.target) && !selectedEdges.some((se) => se.id === e.id)
+        );
+        setNodes(newNodes);
+        setEdges(newEdges);
+        saveHistory(newNodes, newEdges);
+      }
+
+      // Paste: Ctrl+V
+      if (event.key === "v") {
+        event.preventDefault();
+        const snap = useAppStore.getState().clipboard;
+        if (!snap || snap.nodes.length === 0) return;
+        if (!activeWorkspaceId) return;
+        await doPaste(activeWorkspaceId);
+      }
+    }
+    window.addEventListener("keydown", handleClipboard);
+    return () => window.removeEventListener("keydown", handleClipboard);
+  }, [selectedNodes, selectedEdges, nodes, edges, activeWorkspaceId, setClipboard, doPaste, saveHistory]);
   useEffect(() => {
     async function handleDelete(event: KeyboardEvent) {
       if (isTypingInInput(event)) return;
@@ -256,40 +391,31 @@ export default function GraphEditor() {
   /* ─── create entity ─── */
   async function createNewEntity(type: string = "custom") {
     let wsId = activeWorkspaceId;
-    
-    // If no active workspace, try to fetch or create one
     if (!wsId) {
-      console.warn("No active workspace. Attempting to initialize...");
       const wsList = await window.workspaceAPI.list();
       if (wsList.length > 0) {
         wsId = wsList[0].id;
         useAppStore.getState().setActiveWorkspace(wsId);
-        console.log("Auto-selected workspace:", wsId);
       } else {
         const newWs = await window.workspaceAPI.create("Default Workspace", "#7c3aed");
         wsId = newWs.id;
         useAppStore.getState().setActiveWorkspace(wsId);
         useAppStore.getState().addWorkspace(newWs);
-        console.log("Created default workspace:", wsId);
       }
     }
-    
     if (!wsId) {
-      console.error("CRITICAL: Could not obtain a workspace ID. Cannot create entity.");
-      alert("Error: No workspace available. Please create a workspace first.");
+      alert("Error: No workspace available.");
       return;
     }
-    
     try {
       const entity = await window.entityAPI.create(wsId, "New Entity", type);
       const newNode = createNode(entity);
       const newNodes = [...nodes, newNode];
       setNodes(newNodes);
       saveHistory(newNodes, edges);
-      console.log("Created entity:", entity.id, entity.name);
     } catch (err) {
       console.error("Failed to create entity:", err);
-      alert("Failed to create entity. See console for details.");
+      alert("Failed to create entity.");
     }
   }
 
@@ -305,6 +431,7 @@ export default function GraphEditor() {
       type: edgeType,
       style: { strokeWidth: 2, stroke: "#64748b" },
       labelStyle: { fontSize: 12, fill: "#334155", fontWeight: 500 },
+      animated: smoothAnimations,
     };
     const updatedEdges = [...edges, newEdge];
     setEdges(updatedEdges);
@@ -379,13 +506,41 @@ export default function GraphEditor() {
 
   const nodeTypes = useMemo(() => ({ entity: EntityNode }), []);
 
+  const handlePasteIntoWorkspace = async (targetWorkspaceId: string) => {
+    setShowPasteMenu(null);
+    const snap = useAppStore.getState().clipboard;
+    if (!snap || snap.nodes.length === 0) return;
+    if (targetWorkspaceId === activeWorkspaceId) {
+      // Same workspace: reuse the hot-path logic (updates the local graph).
+      await doPaste(targetWorkspaceId);
+      return;
+    }
+    // Different workspace: create the clones in the DB, then switch to that
+    // workspace. Its graph reloads from the DB, so the clones just appear.
+    try {
+      await pasteClipboardToWorkspace({
+        snapshot: snap,
+        targetWorkspaceId,
+        edgeType,
+        smoothAnimations,
+        buildNode: (entity) => createNode(entity),
+      });
+      const store = useAppStore.getState();
+      store.openWorkspace(targetWorkspaceId);
+      store.setActiveWorkspace(targetWorkspaceId);
+    } catch (err) {
+      console.error("Paste into workspace failed:", err);
+      alert("Failed to paste: " + String(err));
+    }
+  };
+
   return (
     <div className="w-full h-full relative bg-slate-50 dark:bg-slate-950">
       {/* Toolbar */}
       <div className="absolute top-3 left-3 z-10 flex items-center gap-2">
         <button
           onClick={() => createNewEntity("custom")}
-          className="px-3 py-1.5 bg-violet-600 hover:bg-violet-700 text-white text-xs font-medium rounded-md shadow-sm transition-colors"
+          className="px-3 py-1.5 pm-accent-bg hover:brightness-110 text-white text-xs font-medium rounded-md shadow-sm transition-colors"
         >
           + Entity
         </button>
@@ -401,6 +556,43 @@ export default function GraphEditor() {
             </button>
           ))}
         </div>
+        {clipboard && clipboard.nodes.length > 0 && (
+          <div className="relative">
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowPasteMenu((prev) => (prev ? null : { x: 0, y: 0 }));
+              }}
+              className="px-3 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 text-xs font-medium rounded-md shadow-sm transition-colors hover:bg-slate-100 dark:hover:bg-slate-700"
+              title="Paste copied entities into any workspace"
+            >
+              Paste into…
+            </button>
+            {showPasteMenu && (
+              <>
+                <div className="fixed inset-0 z-40" onClick={() => setShowPasteMenu(null)} />
+                <div className="absolute top-full left-0 mt-2 z-50 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg shadow-lg p-1 min-w-[190px]">
+                  <div className="px-2 py-1 text-[10px] uppercase text-slate-400 tracking-wider">
+                    {clipboard.nodes.length} item(s) · paste into
+                  </div>
+                  {workspaces.map((ws) => (
+                    <button
+                      key={ws.id}
+                      onClick={() => handlePasteIntoWorkspace(ws.id)}
+                      className="w-full text-left px-2 py-1.5 text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 rounded transition-colors flex items-center gap-2"
+                    >
+                      <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: ws.color || "#7c3aed" }} />
+                      <span className="truncate">{ws.name}</span>
+                      {ws.id === activeWorkspaceId && (
+                        <span className="ml-auto text-[9px] uppercase text-slate-400">current</span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+        )}
       </div>
 
       <ReactFlow
@@ -420,10 +612,10 @@ export default function GraphEditor() {
         onInit={(instance) => {
           reactFlowRef.current = instance;
         }}
-        selectionOnDrag={true}
+        selectionOnDrag={false}
         selectionMode={SelectionMode.Partial}
         multiSelectionKeyCode={["Shift", "Control", "Meta"]}
-        panOnDrag={spacePressed ? [0, 1, 2] : [1, 2]}
+        panOnDrag={true}
         panOnScroll={false}
         zoomOnScroll={true}
         zoomOnPinch={true}
@@ -431,15 +623,19 @@ export default function GraphEditor() {
         minZoom={0.2}
         maxZoom={2}
         fitView
+        snapGrid={snapToGrid ? [gridSize, gridSize] : undefined}
       >
-        <MiniMap
-          pannable
-          zoomable
-          position="bottom-right"
-          nodeColor={(node) => node.data?.color || "#ffffff"}
-          maskColor="rgba(0,0,0,0.1)"
-          className="bg-slate-200 dark:bg-slate-800 rounded-lg border border-slate-300 dark:border-slate-700"
-        />
+        {showMinimap && (
+          <MiniMap
+            pannable
+            zoomable
+            position="bottom-right"
+            nodeColor={(node) => node.data?.color || "#ffffff"}
+            maskColor="rgba(0,0,0,0.1)"
+            className="bg-slate-200 dark:bg-slate-800 rounded-lg border border-slate-300 dark:border-slate-700"
+          />
+        )}
+        <EdgeUpdater edgeType={edgeType} animated={smoothAnimations} />
         <Background className="bg-slate-50 dark:bg-slate-950" />
         <Controls className="bg-slate-200 dark:bg-slate-800 border-slate-300 dark:border-slate-700" />
       </ReactFlow>
@@ -450,6 +646,15 @@ export default function GraphEditor() {
           x={contextMenu.x}
           y={contextMenu.y}
           onClose={() => setContextMenu(null)}
+          onCopy={(e: any) => {
+            e.stopPropagation();
+            const node = nodes.find((n) => n.id === contextMenu.nodeId);
+            if (node) {
+              const snapshot = buildClipboardSnapshot([node], edges, activeWorkspaceId);
+              setClipboard(snapshot);
+            }
+            setContextMenu(null);
+          }}
           onDelete={(e: any) => {
             e.stopPropagation();
             const node = nodes.find((n) => n.id === contextMenu.nodeId);
@@ -465,26 +670,42 @@ export default function GraphEditor() {
         />
       )}
 
-      {/* Pane Context Menu (Add Entity) */}
+      {/* Pane Context Menu */}
       {showAddMenu && (
-        <div
-          className="absolute z-50 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg shadow-xl p-2 min-w-[140px]"
-          style={{ top: showAddMenu.y, left: showAddMenu.x }}
-        >
-          <div className="text-[10px] uppercase text-slate-400 px-2 py-1 mb-1">Add Entity</div>
-          {["project", "variable", "database", "server", "api", "subscription", "account", "hosting", "custom"].map((t) => (
-            <button
-              key={t}
-              onClick={() => {
-                createNewEntity(t);
-                setShowAddMenu(null);
-              }}
-              className="w-full text-left px-2 py-1.5 text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 rounded transition-colors capitalize"
-            >
-              {t}
-            </button>
-          ))}
-        </div>
+        <>
+          {/* Click-outside overlay */}
+          <div
+            className="fixed inset-0 z-40"
+            onClick={() => setShowAddMenu(null)}
+          />
+          <div
+            className="absolute z-50 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg shadow-xl p-2 min-w-[140px]"
+            style={{ top: showAddMenu.y, left: showAddMenu.x }}
+          >
+            <div className="flex items-center justify-between px-2 py-1 mb-1">
+              <span className="text-[10px] uppercase text-slate-400">Add Entity</span>
+              <button
+                onClick={() => setShowAddMenu(null)}
+                className="p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 transition-colors"
+                title="Cancel"
+              >
+                <X size={12} />
+              </button>
+            </div>
+            {["project", "variable", "database", "server", "api", "subscription", "account", "hosting", "custom"].map((t) => (
+              <button
+                key={t}
+                onClick={() => {
+                  createNewEntity(t);
+                  setShowAddMenu(null);
+                }}
+                className="w-full text-left px-2 py-1.5 text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 rounded transition-colors capitalize"
+              >
+                {t}
+              </button>
+            ))}
+          </div>
+        </>
       )}
 
       {/* Edge Label Editor */}

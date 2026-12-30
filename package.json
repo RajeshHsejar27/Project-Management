@@ -1,21 +1,55 @@
 {
-  "name": "project-manager",
+  "name": "pmg",
   "version": "1.0.0",
   "main": "dist-electron/electron/main.js",
   "scripts": {
     "dev": "concurrently \"npm run dev:vite\" \"npm run dev:electron\"",
     "dev:vite": "vite",
-    "dev:electron": "wait-on http://localhost:5173 && npm run build:electron && electron .",
-    "build:electron": "tsc -p tsconfig.node.json",
-    "rebuild": "electron-rebuild"
+    "dev:electron": "node scripts/dev-electron.js",
+    "build:electron": "tsc -p tsconfig.frontend.json --noEmit && tsc -p tsconfig.node.json",
+    "rebuild": "electron-rebuild",
+    "build": "npm run build:electron && vite build && electron-builder",
+    "build:win": "npm run build:electron && vite build && electron-builder --win",
+    "build:dir": "npm run build:electron && vite build && electron-builder --dir",
+    "postinstall": "electron-builder install-app-deps",
+    "typecheck": "tsc -p tsconfig.frontend.json --noEmit && tsc -p tsconfig.node.json --noEmit"
+  },
+  "build": {
+    "appId": "com.hsejarinc.pmg",
+    "productName": "PMG",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist-electron/**/*",
+      "dist-react/**/*"
+    ],
+    "asar": false,
+    "extraResources": [
+      {
+        "from": "node_modules/better-sqlite3/build/Release/better_sqlite3.node",
+        "to": "better_sqlite3.node"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png"
+    }
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
-  "description": "",
+  "description": "Local-first project management with interactive graph visualization",
   "dependencies": {
     "better-sqlite3": "^12.6.2",
-    "electron": "^40.4.1",
     "lucide-react": "^0.469.0",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
@@ -32,8 +66,8 @@
     "@vitejs/plugin-react": "^5.1.4",
     "autoprefixer": "^10.4.20",
     "concurrently": "^9.2.1",
+    "electron": "40.4.1",
     "electron-builder": "^26.7.0",
-    "electron-rebuild": "^3.2.9",
     "postcss": "^8.4.49",
     "tailwindcss": "^3.4.17",
     "typescript": "^5.9.3",

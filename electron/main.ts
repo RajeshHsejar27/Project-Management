@@ -3,6 +3,8 @@ import path from "path";
 import { registerIPC } from "./ipcHandlers";
 const { app, BrowserWindow } = electron;
 
+const isDev = !app.isPackaged;
+
 let mainWindow: Electron.BrowserWindow;
 
 function createWindow() {
@@ -16,17 +18,23 @@ function createWindow() {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
+      webSecurity: false,
     },
   });
 
-  mainWindow.loadURL("http://localhost:5173");
-
-  // Open DevTools in dev mode
-  // mainWindow.webContents.openDevTools();
+  if (isDev) {
+    const devPort = Number(process.env.VITE_PORT) || 5173;
+    mainWindow.loadURL(`http://localhost:${devPort}`);
+    mainWindow.webContents.openDevTools();
+  } else {
+    const indexPath = path.join(process.resourcesPath, "app", "dist-react", "index.html");
+    console.log("Loading index.html from:", indexPath);
+    mainWindow.loadFile(indexPath);
+  }
 }
 
 app.whenReady().then(() => {
-  registerIPC(); // CRITICAL: register all IPC handlers before window opens
+  registerIPC();
   createWindow();
 });
 

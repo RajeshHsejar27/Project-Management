@@ -1,4 +1,10 @@
-node_modules
-dist-electron
-package-lock.json
+node_modules/
+dist-electron/
+dist-react/
+dist/
+release/
+workspace.json
+*.sqlite*
+*.db
+*.tsbuildinfo
 Run.md

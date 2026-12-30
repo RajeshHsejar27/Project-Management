@@ -70,10 +70,17 @@ export default function AllCardsView() {
     input.onchange = async (e: any) => {
       const file = e.target.files[0];
       if (!file) return;
-      const result = await window.dataAPI.importCards(file.path);
-      alert(`Imported ${result.created} cards, skipped ${result.skipped}`);
-      const ents = await window.entityAPI.list();
-      setEntities(ents);
+      try {
+        const arrayBuffer = await file.arrayBuffer();
+        const uint8Array = new Uint8Array(arrayBuffer);
+        const fileData = Array.from(uint8Array);
+        const result = await window.dataAPI.importCards(fileData);
+        alert(`Import complete!\n\nWorkspaces: ${result.workspaces || 0}\nCards: ${result.entities || 0}\nRows: ${result.rows || 0}\nRelationships: ${result.relationships || 0}\nSkipped: ${result.skipped}`);
+        const ents = await window.entityAPI.list();
+        setEntities(ents);
+      } catch (err) {
+        alert("Import failed: " + String(err));
+      }
     };
     input.click();
   };
@@ -140,7 +147,7 @@ export default function AllCardsView() {
                   <div className="flex items-center gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
                     <button
                       onClick={() => navigate("/graph")}
-                      className="px-2 py-1 text-xs bg-violet-50 dark:bg-violet-900/20 text-violet-600 dark:text-violet-400 rounded hover:bg-violet-100 dark:hover:bg-violet-900/30 transition-colors"
+                      className="px-2 py-1 text-xs pm-accent-bg-light text-[var(--pm-accent)] dark:text-[var(--pm-accent)] rounded hover:brightness-95 transition-colors"
                     >
                       View
                     </button>

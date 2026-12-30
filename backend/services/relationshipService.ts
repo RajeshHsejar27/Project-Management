@@ -27,6 +27,12 @@ export function createRelationship(
 
 export function getRelationships() {
   const db = getDB();
+  // Auto-clean orphaned relationships (where source or target entity no longer exists)
+  db.prepare(`
+    DELETE FROM relationships
+    WHERE source_id NOT IN (SELECT id FROM entities)
+    OR target_id NOT IN (SELECT id FROM entities)
+  `).run();
   return db.prepare(`SELECT * FROM relationships`).all();
 }
 

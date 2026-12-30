@@ -27,10 +27,16 @@ export function getEntities(workspaceId?: string) {
   const db = getDB();
   if (workspaceId) {
     return db.prepare(`
-      SELECT * FROM entities WHERE workspace_id = ?
+      SELECT e.* FROM entities e
+      INNER JOIN workspaces w ON e.workspace_id = w.id
+      WHERE e.workspace_id = ?
     `).all(workspaceId);
   }
-  return db.prepare(`SELECT * FROM entities`).all();
+  // Only return entities whose workspace still exists (filters out orphans)
+  return db.prepare(`
+    SELECT e.* FROM entities e
+    INNER JOIN workspaces w ON e.workspace_id = w.id
+  `).all();
 }
 
 export function updateEntityPosition(id: string, x: number, y: number) {
@@ -56,12 +62,8 @@ export function updateEntityType(id: string, type: string) {
 }
 
 export function deleteEntity(id: string) {
-  const db = getDB();
-  deleteEntityRowsByEntityId(id);
-  db.prepare(`DELETE FROM entities WHERE id = ?`).run(id);
-  db.prepare(`
-    DELETE FROM relationships WHERE source_id = ? OR target_id = ?
-  `).run(id, id);
+  const { softDeleteEntity } = require("./trashService");
+  softDeleteEntity(id);
 }
 
 export function renameEntity(id: string, name: string) {
