@@ -9,7 +9,7 @@ Use this checklist as the release record. Check items only after verification.
 - [x] Phase 4 • Rows (#13,18,28–33). Shared state, clipboard fidelity, immediate typing, flush, bulk loading, atomic ordering, calendar alerts.
 - [x] Phase 5 • Graph (#14,15,20–27). Durable workspace undo/redo, one snapshot per action, deletion, grid, shortcuts and load races.
 - [x] Phase 6 • Typed interfaces, focused hooks, user-visible errors, automated regression suite and interactive Electron validation.
-- [ ] Phase 7 • Run all checks, build and smoke-test Windows NSIS installer, isolate release output, verify live migration and GitHub push.
+- [x] Phase 7 • Run all checks, build and smoke-test Windows NSIS installer, isolate release output, verify live migration and GitHub push.
 
 ## Verification record
 
@@ -20,3 +20,10 @@ Use this checklist as the release record. Check items only after verification.
 - Phase 5 • Verified snapped movement, single-step undo, deletion and recovery, independent workspace history, connected edges and redo after restart. Old incomplete graph snapshots are retained in the original profile. New history starts from the current database.
 - Phase 6 • Run npm test for both compilers, a fresh unpacked Windows build, migration checks and Electron tests on temporary profiles. The migration test substitutes a folder picker and a controlled restart. It verifies localStorage, backup files and graph state on reopening.
 - Storage • Settings → Storage & backup changes the entire profile. The small PMG-location.json pointer stays in the OS app data directory. Keep the selected drive available. The app keeps the old profile for recovery. Masking is visual only. Protect the profile, clipboard, history and backups as private files. Spreadsheet export omits secret values by default.
+
+## PMG 1.1.0 release
+
+- A fresh archive of cf81d5f passed npm ci and npm run build:win. Later commits only update tests and this document. GitHub main received the implementation and tests.
+- Local Windows x64 setup and SHA-256 checksum are in release/Installer. The installer is unsigned. Generated releases and private profile data are excluded from source control.
+- Verified the NSIS archive, extracted the embedded app-64.7z payload and ran the full Electron regression suite against its PMG.exe. The tests use temporary app profiles. No system installation or replacement of an existing installation was performed.
+- After reopening the migrated profile, both databases passed integrity checks. All original records matched with only schema_version changing from 2 to 3.
