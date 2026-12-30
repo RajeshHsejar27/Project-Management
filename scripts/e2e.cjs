@@ -154,6 +154,34 @@ async function run() {
       (await storage()).rows.slice(0, 3).map((r) => r.row_key),
       ["K1", "K2", "K0"],
     );
+    async function checkCaret(field, initial, offset) {
+      await field.fill(initial);
+      await field.evaluate((el, pos) => el.setSelectionRange(pos, pos), offset);
+      await field.pressSequentially("abc", { delay: 15 });
+      await page.waitForTimeout(300);
+      assert.equal(
+        await field.inputValue(),
+        initial.slice(0, offset) + "abc" + initial.slice(offset),
+      );
+      assert.equal(await field.evaluate((el) => el.selectionStart), offset + 3);
+      await field.press("Shift+ArrowLeft");
+      await field.press("X");
+      assert.equal(
+        await field.inputValue(),
+        initial.slice(0, offset) + "abX" + initial.slice(offset),
+      );
+      await field.press("Backspace");
+      assert.equal(await field.evaluate((el) => el.selectionStart), offset + 2);
+      await field.press("Tab");
+    }
+    await checkCaret(list.locator("input").first(), "Key", 1);
+    await checkCaret(firstValue, "Value", 2);
+    assert.equal((await storage()).rows[0].row_key, "Kabey");
+    assert.equal((await storage()).rows[0].row_value, "Vaablue");
+    await firstValue.dblclick();
+    await checkCaret(list.locator("textarea"), "line\ntwo", 6);
+    assert.equal((await storage()).rows[0].row_value, "line\ntabwo");
+    console.log("PASS mid-text typing, selection replacement and backspace");
     await firstValue.dblclick();
     await list.locator("textarea").fill("long\nvalue");
     await list.locator("textarea").press("Tab");
@@ -266,6 +294,10 @@ async function run() {
     const content = JSON.stringify(workbook.Sheets);
     assert(content.includes("Private") && !content.includes("SensitiveTest"));
     console.log("PASS default spreadsheet export omits masked values");
+    const masked = list.locator("input[type=password]").first();
+    await checkCaret(masked, "SensitiveTest", 4);
+    await masked.fill("SensitiveTest");
+    await masked.press("Tab");
     await goto("/search");
     await page
       .getByPlaceholder("Search cards, keys, values...")
@@ -285,6 +317,14 @@ async function run() {
         .then((s) => s.includes("SensitiveTest") && s.includes("Private"))),
     );
     await goto("/settings");
+    await page.getByText("Cards & Rows").click();
+    await checkCaret(page.locator("input[type=text]").last(), "Label", 2);
+    assert.equal(
+      await page.evaluate(() => window.settingsAPI.get("row_placeholder")),
+      "Laabbel",
+    );
+    await page.evaluate(() => window.settingsAPI.set("row_placeholder", "Key"));
+    console.log("PASS masked and settings field caret");
     await page.getByText("Storage & backup").click();
     await page.getByText("Back up now").click();
     await page

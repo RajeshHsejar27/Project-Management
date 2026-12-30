@@ -26,7 +26,21 @@ export default function EntityNode(props: NodeProps<CardData>) {
   const cancelRename = useRef(false);
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(data.label);
-  const rows: EntityRow[] = data.rows;
+  // React Flow forwards node data on a later render. Keep the input's
+  // synchronous value until that render acknowledges the edit.
+  const [draft, setDraft] = useState<EntityRow | null>(null);
+  const rows = draft
+    ? data.rows.map((row) => (row.id === draft.id ? draft : row))
+    : data.rows;
+  useEffect(() => {
+    if (!draft) return;
+    const saved = data.rows.find((row) => row.id === draft.id);
+    if (
+      !saved ||
+      (saved.row_key === draft.row_key && saved.row_value === draft.row_value)
+    )
+      setDraft(null);
+  }, [data.rows, draft]);
   const [split, setSplit] = useState<number>(data.split);
   useEffect(() => setSplit(data.split), [data.split]);
   const [expanded, setExpanded] = useState("");
@@ -166,24 +180,15 @@ export default function EntityNode(props: NodeProps<CardData>) {
     value: string,
     secret: boolean,
   ) {
-    const next = rows.map((row) =>
-      row.id === rowId
-        ? { ...row, row_key: key, row_value: value, is_secret: Number(secret) }
-        : row,
-    );
+    const row = rows.find((row) => row.id === rowId);
+    if (!row) return;
+    const edit = { row_key: key, row_value: value, is_secret: Number(secret) };
+    const next = { ...row, ...edit };
+    setDraft(next);
     data.changeRows((current) =>
-      current.map((row) =>
-        row.id === rowId
-          ? {
-              ...row,
-              row_key: key,
-              row_value: value,
-              is_secret: Number(secret),
-            }
-          : row,
-      ),
+      current.map((item) => (item.id === rowId ? { ...item, ...edit } : item)),
     );
-    pending.current.set(rowId, next.find((row) => row.id === rowId)!);
+    pending.current.set(rowId, next);
     clearTimeout(timer.current);
     timer.current = setTimeout(flush, 250);
   }

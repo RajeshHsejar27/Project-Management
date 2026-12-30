@@ -27,3 +27,9 @@ Use this checklist as the release record. Check items only after verification.
 - Local Windows x64 setup and SHA-256 checksum are in release/Installer. The installer is unsigned. Generated releases and private profile data are excluded from source control.
 - Verified the NSIS archive, extracted the embedded app-64.7z payload and ran the full Electron regression suite against its PMG.exe. The tests use temporary app profiles. No system installation or replacement of an existing installation was performed.
 - After reopening the migrated profile, both databases passed integrity checks. All original records matched with only schema_version changing from 2 to 3.
+
+## PMG 1.1.1 editing fix
+
+- [x] Reproduced the caret moving to the end after inserting the first character in a row key.
+- [x] Keep active row edits in sync with native typing while React Flow updates. Update Settings fields immediately before saving.
+- [x] Passed both TypeScript checks, storage tests and the packaged Electron suite. Regression tests exercise mid-text insertion, selection replacement, Backspace and persistence in keys, values, multiline text, masked inputs and the row placeholder setting.

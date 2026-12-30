@@ -40,8 +40,13 @@ export default function SettingsView() {
   }, []);
 
   const updateSetting = async (key: string, value: string) => {
-    await window.settingsAPI.set(key, value);
     setLocalSettings((prev) => ({ ...prev, [key]: value }));
+    try {
+      await window.settingsAPI.set(key, value);
+    } catch (error) {
+      alert("Could not save setting. " + String(error));
+      return;
+    }
     zSetSetting(key, value);
     setSavedFlash(key);
     setTimeout(() => setSavedFlash(null), 600);
@@ -174,7 +179,7 @@ export default function SettingsView() {
                       type="number"
                       min={5}
                       max={100}
-                      value={settings["grid_size"] || "20"}
+                      value={settings["grid_size"] ?? "20"}
                       onChange={(e) => updateSetting("grid_size", e.target.value)}
                       className="w-20 px-2 py-1 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded text-slate-900 dark:text-slate-100 outline-none focus:border-violet-500"
                     />
@@ -232,7 +237,7 @@ export default function SettingsView() {
                     <label className="text-sm text-slate-600 dark:text-slate-400">Auto-fit row limit</label>
                     <input
                       type="number"
-                      min={1} value={settings["max_rows"] || "20"}
+                      min={1} value={settings["max_rows"] ?? "20"}
                       onChange={(e) => updateSetting("max_rows", e.target.value)}
                       className="w-20 px-2 py-1 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded text-slate-900 dark:text-slate-100 outline-none focus:border-violet-500"
                     />
@@ -242,7 +247,7 @@ export default function SettingsView() {
                     <label className="text-sm text-slate-600 dark:text-slate-400">Default Row Key Placeholder</label>
                     <input
                       type="text"
-                      value={settings["row_placeholder"] || "Key"}
+                      value={settings["row_placeholder"] ?? "Key"}
                       onChange={(e) => updateSetting("row_placeholder", e.target.value)}
                       className="w-40 px-2 py-1 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded text-slate-900 dark:text-slate-100 outline-none focus:border-violet-500"
                     />
